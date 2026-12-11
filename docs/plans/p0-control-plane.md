@@ -1,6 +1,6 @@
 # P0 plan — Control plane (Nam)
 
-**Branch:** `feat/p0-control-plane`  
+**Branch:** `looprepair/control-plane`  
 **Owns:** `src/looprepair/control/`, leads `src/looprepair/contracts/`, tests in `tests/control/`  
 **Does not own:** Docker/KLEE (`lab/`), prompts/LLM (`repair/`)
 
@@ -106,7 +106,7 @@ Until those exist, your tests use stubs; do not block on real Docker.
 
 ## PR habit
 
-- Branch from `master`: already on `feat/p0-control-plane`  
+- Branch from `master`: already on `looprepair/control-plane`  
 - Small PRs: contracts → artifacts → orchestrator → CLI → metrics  
 - Do not edit `lab/` or `repair/` except interface discussions  
 - No Cursor co-author trailers on commits  

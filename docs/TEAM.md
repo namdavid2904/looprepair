@@ -61,7 +61,7 @@ Four people. One owner per folder. Others may help; the owner merges and explain
 ## Collaboration rules
 
 1. Freeze shared contracts in `contracts/` before feature work; change them only with all four agreeing.
-2. Work on branches named `feat/p0-…`, `feat/p1-…`, `feat/p2-…`, `feat/p3-…`.
+2. Work on branches named `looprepair/<area>` (e.g. `looprepair/control-plane`, `looprepair/lab`, `looprepair/repair`, `looprepair/platform`).
 3. Put tests under the matching `tests/<area>/` folder.
 4. Do not commit API keys. Do not vendor VulnLoc+ C sources into this repo.
 5. Integrate weekly on one agreed smoke CVE once implementation starts.
