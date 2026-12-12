@@ -1,4 +1,4 @@
-"""Shared schemas frozen for the team. Change only with all owners agreeing."""
+"""Shared schemas exchanged across packages. Treat as a stable API."""
 
 from looprepair.contracts.models import (
     AnalyzeResult,
