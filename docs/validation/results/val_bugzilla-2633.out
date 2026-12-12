@@ -1,0 +1,12 @@
+bug=libtiff/bugzilla-2633 bin=tiff2ps args=/CrashRepair/experiments/vulnloc/libtiff/bugzilla-2633/tests/1.tif
+build_sec=9
+STATUS(base)=pov_fail (rc=1)
+  Right alloca redzone:    cb
+  Shadow gap:              cc
+==148664==ABORTING
+== yama: /data_bak/data/vulnloc/libtiff/bugzilla-2633/dev-patch/fix.patch (-p1)
+rebuild_sec=1
+STATUS(fix)=plausible (rc=0, expected_rc=0)
+showpage
+%%Trailer
+%%EOF
