@@ -126,3 +126,8 @@ def test_lab_and_repair_protocols_are_structural() -> None:
 def test_validate_result_accepts_all_outcomes(outcome: ValidateOutcome) -> None:
     result = ValidateResult(outcome=outcome)
     assert ValidateResult.model_validate(result.model_dump(mode="json")).outcome == outcome
+
+
+def test_run_report_default_schema_version() -> None:
+    report = RunReport(project="p", vul_id="v", attempts=0)
+    assert report.schema_version == "1"

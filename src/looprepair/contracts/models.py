@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 
-class ValidateOutcome(str, Enum):
+class ValidateOutcome(StrEnum):
     """Discrete validation outcomes returned by the lab adapter."""
 
     ACCEPT = "accept"
@@ -20,7 +20,7 @@ class ValidateOutcome(str, Enum):
 
 
 class Scenario(BaseModel):
-    """One CVE / vulnerability under repair."""
+    """One vulnerability scenario under repair."""
 
     project: str
     vul_id: str
@@ -65,8 +65,9 @@ class StageTiming(BaseModel):
 
 
 class RunReport(BaseModel):
-    """Per-CVE report written under runs/<project>/<vul_id>/report.json."""
+    """Per-vulnerability run report under runs/<project>/<vul_id>/report.json."""
 
+    schema_version: str = "1"
     project: str
     vul_id: str
     attempts: int = Field(ge=0)
