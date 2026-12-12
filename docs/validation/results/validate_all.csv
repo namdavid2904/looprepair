@@ -1,0 +1,15 @@
+bug,patch_file,statuses
+CVE-2016-10092,fix.patch,STATUS(base)=pov_fail STATUS(fix)=plausible
+CVE-2016-10094,fix.patch,STATUS(base)=pov_fail STATUS(patched)=apply_fail
+CVE-2016-10272,fix.patch,STATUS(base)=pov_fail STATUS(fix)=pov_fail
+CVE-2016-5314,fix.patch,STATUS(base)=plausible STATUS(fix)=plausible
+CVE-2016-5321,,STATUS(base)=pov_fail STATUS(patched)=apply_fail
+CVE-2016-9273,fix.patch,STATUS(base)=pov_fail STATUS(fix)=plausible
+CVE-2016-9532,fix.patch,STATUS(base)=pov_fail STATUS(fix)=pov_fail
+CVE-2017-5225,fix.patch,STATUS(base)=pov_fail STATUS(fix)=plausible
+CVE-2017-7595,fix.patch,STATUS(base)=pov_fail STATUS(fix)=plausible
+CVE-2017-7599,fix.patch,STATUS(base)=plausible STATUS(fix)=plausible
+CVE-2017-7600,fix.patch,STATUS(base)=plausible STATUS(fix)=plausible
+CVE-2017-7601,fix.patch,STATUS(base)=plausible STATUS(fix)=plausible
+bugzilla-2611,fix.patch,STATUS(base)=pov_fail STATUS(fix)=plausible
+bugzilla-2633,fix.patch,STATUS(base)=pov_fail STATUS(fix)=plausible

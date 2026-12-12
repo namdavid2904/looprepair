@@ -1,0 +1,6 @@
+bug=libtiff/CVE-2017-7600 bin=tiffcp san=-fsanitize=float-cast-overflow opt=-O1 args=-i /CrashRepair/experiments/vulnloc/libtiff/CVE-2017-7600/tests/1.tif out.tiff
+build_sec=13
+STATUS(base)=pov_fail (rc=1, expected_rc=1)
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior tif_dirwrite.c:994:26 in 
+rebuild_sec=2
+STATUS(fix)=plausible (rc=1, expected_rc=1)
