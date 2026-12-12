@@ -1,0 +1,8 @@
+bug,statuses
+CVE-2017-7599,STATUS(base)=pov_fail STATUS(fix)=plausible
+CVE-2017-7601,STATUS(base)=pov_fail STATUS(fix)=plausible
+CVE-2017-7600,STATUS(base)=plausible STATUS(fix)=plausible
+CVE-2016-5314,STATUS(base)=plausible STATUS(fix)=plausible
+CVE-2016-9532,STATUS(base)=plausible STATUS(fix)=plausible
+CVE-2016-10272,STATUS(base)=pov_fail STATUS(fix)=pov_fail
+CVE-2016-5321,STATUS(base)=pov_fail STATUS(fix)=no_patch

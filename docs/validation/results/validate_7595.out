@@ -1,0 +1,12 @@
+bug=libtiff/CVE-2017-7595 bin=tiffcp args=-i /CrashRepair/experiments/vulnloc/libtiff/CVE-2017-7595/tests/1.tif out.tiff
+build_sec=13
+STATUS(base)=pov_fail (rc=1)
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: FPE (/tmp/val_libtiff_CVE-2017-7595/src/tools/tiffcp+0x5231d0) 
+==71445==ABORTING
+== yama: /data_bak/data/vulnloc/libtiff/CVE-2017-7595/dev-patch/fix.patch (-p1)
+rebuild_sec=2
+STATUS(fix)=plausible (rc=1, expected_rc=1)
+JPEGLib: JPEG datastream contains no image.
+JPEGSetupEncode: Invalig horizontal/vertical sampling value.
+out.tiff: Error, can't write tile at 0 0.

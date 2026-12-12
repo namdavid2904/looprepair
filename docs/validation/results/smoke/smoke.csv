@@ -1,0 +1,4 @@
+bug,wall_seconds,peak_rss_mb,exit_code,status
+libtiff/CVE-2016-3186,263,454,0,ok
+libtiff/CVE-2017-7595,473,7438,1,error
+libtiff/CVE-2016-5314,347,7477,1,error

@@ -1,0 +1,6 @@
+bug=libtiff/bugzilla-2633 bin=tiff2ps san=-fsanitize=address opt=-O1 args=/CrashRepair/experiments/vulnloc/libtiff/bugzilla-2633/tests/1.tif
+build_sec=9
+STATUS(base)=pov_fail (rc=1, expected_rc=0)
+SUMMARY: AddressSanitizer: heap-buffer-overflow (/tmp/val2_libtiff_bugzilla-2633/src/tools/tiff2ps+0x4cc320) 
+rebuild_sec=1
+STATUS(fix)=plausible (rc=0, expected_rc=0)
