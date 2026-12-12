@@ -2,7 +2,14 @@
 
 CS 520 team repo for replicating and extending the ICSE 2026 LoopRepair paper (VulnLoc+).
 
-This repo is **structure only** for now: folders map to the four roles. No implementation yet.
+Installable Python package with shared contracts and adapter Protocols. Control-plane implementation continues on `looprepair/control-plane`.
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+make test
+make lint
+```
 
 ## Who owns what
 

@@ -64,4 +64,11 @@ Four people. One owner per folder. Others may help; the owner merges and explain
 2. Work on branches named `looprepair/<area>` (e.g. `looprepair/control-plane`, `looprepair/lab`, `looprepair/repair`, `looprepair/platform`).
 3. Put tests under the matching `tests/<area>/` folder.
 4. Do not commit API keys. Do not vendor VulnLoc+ C sources into this repo.
-5. Integrate weekly on one agreed smoke CVE once implementation starts.
+5. Integrate on one agreed smoke scenario once adapters exist.
+
+## CI and quality bar
+
+- PR CI runs `ruff` + `pytest` only. No Docker, no live LLM, no network beyond PyPI.
+- Contracts in `src/looprepair/contracts/` are frozen: change only with agreement across packages that import them.
+- Prefer fail-loud errors and typed reports over silent skips.
+- After `ci` is green on `master`, require the `ci` check on PRs into `master`.
