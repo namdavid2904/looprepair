@@ -1,1 +1,5 @@
-"""P2 repair adapters — LLM generate / refine (interfaces in base)."""
+"""Repair package — generate and refine adapters."""
+
+from looprepair.repair.base import RepairAdapter
+
+__all__ = ["RepairAdapter"]

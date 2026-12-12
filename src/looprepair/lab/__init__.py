@@ -1,1 +1,5 @@
-"""P1 lab adapters — Docker rebuild / analyze / validate (interfaces in base)."""
+"""Lab package — rebuild, analyze, and validate adapters."""
+
+from looprepair.lab.base import LabAdapter
+
+__all__ = ["LabAdapter"]
