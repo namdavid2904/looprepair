@@ -53,10 +53,19 @@ class ProviderUsage(Record):
 class RepairError(Exception):
     """A stable failure category with optional accounting, independent of raw provider text."""
 
-    def __init__(self, category: Failure, usage: ProviderUsage | None = None):
+    def __init__(
+        self,
+        category: Failure,
+        usage: ProviderUsage | None = None,
+        *,
+        http_status: int | None = None,
+        provider_code: str | None = None,
+    ):
         super().__init__(category.value)
         self.category = category
         self.usage = usage
+        self.http_status = http_status
+        self.provider_code = provider_code
 
 
 class CompletionRequest(Record):

@@ -150,6 +150,54 @@ def test_alternate_model_requires_documented_window():
     assert config.model == "alternate-snapshot" and config.input_reservation_tokens == 64000
 
 
+def test_check_model_access_uses_get_and_preserves_budget(provider, accounting, monkeypatch):
+    def exchange(method, path, timeout, payload=None):
+        assert (method, path, timeout) == ("GET", f"/v1/models/{MODEL_SNAPSHOT}", 4)
+        assert payload is None
+        return 200, json.dumps({"id": MODEL_SNAPSHOT, "object": "model"}).encode()
+
+    monkeypatch.setattr(provider, "_request", exchange)
+    assert provider.check_model_access() == MODEL_SNAPSHOT
+    assert not accounting.reservations and not accounting.settlements
+
+
+@pytest.mark.parametrize(
+    "status, response, category, public_code",
+    [
+        (
+            401,
+            {"error": {"code": "invalid_api_key"}},
+            Failure.CREDENTIAL_INVALID,
+            "invalid_api_key",
+        ),
+        (403, {"error": {"code": "model_not_found"}}, Failure.MODEL_UNAVAILABLE, "model_not_found"),
+        (404, {"error": {"code": _TEST_CREDENTIAL}}, Failure.MODEL_UNAVAILABLE, None),
+        (200, {"id": "other-model", "object": "model"}, Failure.MODEL_MISMATCH, None),
+        (200, {"id": MODEL_SNAPSHOT}, Failure.UNCONFIRMED, None),
+    ],
+)
+def test_check_model_access_reports_safe_diagnostics(
+    provider,
+    accounting,
+    monkeypatch,
+    status,
+    response,
+    category,
+    public_code,
+):
+    monkeypatch.setattr(provider, "_request", lambda *_: (status, json.dumps(response).encode()))
+    with pytest.raises(RepairError) as caught:
+        provider.check_model_access()
+    error = caught.value
+    assert (error.category, error.http_status, error.provider_code) == (
+        category,
+        status,
+        public_code,
+    )
+    assert error.usage is None and not accounting.reservations
+    assert _TEST_CREDENTIAL not in str(error)
+
+
 def test_post_uses_reserved_terms_and_accounts_reported_usage(
     provider,
     accounting,
@@ -297,6 +345,9 @@ def test_terminal_rejections_are_charged_and_redacted(
     with pytest.raises(RepairError) as error:
         provider.complete(completion_request)
     assert error.value.category == category
+    assert error.value.http_status == status
+    if status == 429:
+        assert error.value.provider_code == "insufficient_quota"
     assert error.value.usage.requests == 1
     assert error.value.usage.actual_model is None
     assert error.value.usage.estimated_cost_microdollars == 20_000

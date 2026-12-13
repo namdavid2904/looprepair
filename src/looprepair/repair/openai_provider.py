@@ -26,6 +26,23 @@ from looprepair.repair.provider import (
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _SNAPSHOT_CONTEXT_WINDOW = 128_000
 _SNAPSHOT_MAX_OUTPUT = 16_384
+_HTTP_FAILURES = {
+    400: Failure.REQUEST_REJECTED,
+    401: Failure.CREDENTIAL_INVALID,
+    403: Failure.REQUEST_REJECTED,
+    404: Failure.MODEL_UNAVAILABLE,
+    422: Failure.REQUEST_REJECTED,
+    429: Failure.RATE_LIMIT,
+}
+_PUBLIC_ERROR_CODES = {
+    "insufficient_quota",
+    "invalid_api_key",
+    "model_not_found",
+    "rate_limit_exceeded",
+    "billing_hard_limit_reached",
+    "invalid_request_error",
+    "insufficient_permissions",
+}
 
 
 class OpenAISettings(Record):
@@ -119,6 +136,27 @@ class OpenAIProvider(Generic[ReservationT]):
     def settings(self) -> OpenAISettings:
         return self._settings
 
+    def check_model_access(self) -> str:
+        """Verify model metadata for the current credential without generating tokens."""
+        try:
+            status, raw = self._request(
+                "GET",
+                f"/v1/models/{self.settings.model}",
+                self.settings.request_timeout_seconds,
+            )
+        except TimeoutError:
+            raise RepairError(Failure.TIMEOUT) from None
+        except (OSError, http.client.HTTPException):
+            raise RepairError(Failure.UNCONFIRMED) from None
+        if status != 200:
+            raise _http_failure(status, raw)
+        document = _read_json(raw)
+        if document.get("object") != "model" or not isinstance(document.get("id"), str):
+            raise RepairError(Failure.UNCONFIRMED, http_status=status)
+        if document["id"] != self.settings.model:
+            raise RepairError(Failure.MODEL_MISMATCH, http_status=status)
+        return self.settings.model
+
     def complete(self, request: CompletionRequest) -> Completion:
         usage = ProviderUsage(origin="openai", requested_model=self.settings.model)
         if self._api_key in request.instruction or self._api_key in request.content:
@@ -141,24 +179,22 @@ class OpenAIProvider(Generic[ReservationT]):
                 raise RepairError(Failure.UNCONFIRMED, usage) from None
             if status == 200:
                 return self._result(raw, caps, usage)
-            category = {
-                401: Failure.CREDENTIAL_INVALID,
-                403: Failure.REQUEST_REJECTED,
-                404: Failure.MODEL_UNAVAILABLE,
-                429: Failure.RATE_LIMIT,
-                400: Failure.REQUEST_REJECTED,
-                422: Failure.REQUEST_REJECTED,
-            }.get(status)
-            if category is None:
-                raise RepairError(Failure.UNCONFIRMED, usage)
+            failure = _http_failure(status, raw, usage)
+            if failure.category == Failure.UNCONFIRMED:
+                raise failure
             retry = (
                 status == 429
-                and _confirmed_rate_limit(raw)
+                and failure.provider_code == "rate_limit_exceeded"
                 and caps.attempt <= self.settings.max_retries
             )
             usage = self._settle(caps, usage, close_operation=not retry)
             if not retry:
-                raise RepairError(category, usage)
+                raise RepairError(
+                    failure.category,
+                    usage,
+                    http_status=status,
+                    provider_code=failure.provider_code,
+                )
             sleep(0.25 * 2 ** (caps.attempt - 1))
         raise RepairError(Failure.RATE_LIMIT, usage)
 
@@ -279,12 +315,21 @@ class OpenAIProvider(Generic[ReservationT]):
         return payload
 
     def _post(self, payload: bytes, timeout: int) -> tuple[int, bytes]:
+        return self._request("POST", "/v1/chat/completions", timeout, payload)
+
+    def _request(
+        self,
+        method: Literal["GET", "POST"],
+        path: str,
+        timeout: int,
+        payload: bytes | None = None,
+    ) -> tuple[int, bytes]:
         connection = http.client.HTTPSConnection("api.openai.com", timeout=timeout)
         connection.set_debuglevel(0)
         try:
             connection.request(
-                "POST",
-                "/v1/chat/completions",
+                method,
+                path,
                 body=payload,
                 headers={
                     "Authorization": f"Bearer {self._api_key}",
@@ -307,6 +352,15 @@ def _read_json(raw: bytes) -> dict:
     return result if isinstance(result, dict) else {}
 
 
-def _confirmed_rate_limit(raw: bytes) -> bool:
+def _http_failure(
+    status: int,
+    raw: bytes,
+    usage: ProviderUsage | None = None,
+) -> RepairError:
     error = _read_json(raw).get("error")
-    return isinstance(error, dict) and error.get("code") == "rate_limit_exceeded"
+    code = error.get("code") if isinstance(error, dict) else None
+    public_code = code if isinstance(code, str) and code in _PUBLIC_ERROR_CODES else None
+    category = _HTTP_FAILURES.get(status, Failure.UNCONFIRMED)
+    if status in {400, 403} and public_code == "model_not_found":
+        category = Failure.MODEL_UNAVAILABLE
+    return RepairError(category, usage, http_status=status, provider_code=public_code)
