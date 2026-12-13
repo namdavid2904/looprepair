@@ -16,3 +16,5 @@ artifacts/
 *.log
 .coverage
 htmlcov/
+runs_paper_replay/
+results/
