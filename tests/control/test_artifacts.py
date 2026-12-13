@@ -50,6 +50,29 @@ def test_empty_run_id_rejected(tmp_path: Path) -> None:
         store.run_dir("p", "v", "")
 
 
+@pytest.mark.parametrize(
+    ("project", "vul_id", "run_id"),
+    [
+        ("p", "v", "../../../evil"),
+        ("p", "v", "../escape"),
+        ("p", "v", "run/nested"),
+        ("p", "v", "run\\nested"),
+        ("../p", "v", "run-1"),
+        ("p", "v/..", "run-1"),
+        ("p", "v", "."),
+        ("p", "v", ".."),
+    ],
+)
+def test_path_traversal_ids_rejected(
+    tmp_path: Path, project: str, vul_id: str, run_id: str
+) -> None:
+    store = ArtifactStore(tmp_path)
+    with pytest.raises(ArtifactError):
+        store.run_dir(project, vul_id, run_id)
+    with pytest.raises(ArtifactError):
+        store.save_analyze(project, vul_id, run_id, AnalyzeResult(ok=True))
+
+
 def test_analysis_cache_key_stable() -> None:
     a = analysis_cache_key("a", "b", "deadbeef", "cfg1")
     b = analysis_cache_key("a", "b", "deadbeef", "cfg1")

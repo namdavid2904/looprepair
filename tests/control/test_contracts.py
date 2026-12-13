@@ -34,6 +34,7 @@ def test_scenario_candidate_round_trip(tmp_path: Path) -> None:
     scenario = Scenario(
         project="libxml2",
         vul_id="CVE-2017-5969",
+        run_id="run-1",
         bug_json=tmp_path / "bug.json",
         work_dir=tmp_path / "work",
     )
@@ -66,6 +67,7 @@ def test_analyze_validate_report_round_trip(tmp_path: Path) -> None:
     report = RunReport(
         project="libxml2",
         vul_id="CVE-2017-5969",
+        run_id="run-1",
         attempts=2,
         plausible=False,
         resumed=True,
@@ -130,8 +132,8 @@ def test_validate_result_accepts_all_outcomes(outcome: ValidateOutcome) -> None:
 
 
 def test_run_report_default_schema_version() -> None:
-    report = RunReport(project="p", vul_id="v", attempts=0)
-    assert report.schema_version == "1"
+    report = RunReport(project="p", vul_id="v", run_id="run-1", attempts=0)
+    assert report.schema_version == "2"
 
 
 def test_guide_signals_round_trip() -> None:
@@ -145,12 +147,27 @@ def test_guide_signals_round_trip() -> None:
 
 
 def test_run_report_identity_defaults() -> None:
-    report = RunReport(project="p", vul_id="v", attempts=0)
-    assert report.run_id == ""
+    report = RunReport(project="p", vul_id="v", run_id="run-1", attempts=0)
+    assert report.run_id == "run-1"
     assert report.experiment_id is None
     assert report.model_name is None
     assert report.config_fingerprint is None
     assert report.analysis_cache_hit is None
+
+
+def test_scenario_and_report_reject_path_segments() -> None:
+    with pytest.raises(ValueError):
+        Scenario(
+            project="p",
+            vul_id="v",
+            run_id="../escape",
+            bug_json=Path("bug.json"),
+            work_dir=Path("work"),
+        )
+    with pytest.raises(ValueError):
+        RunReport(project="p", vul_id="v", run_id="", attempts=0)
+    with pytest.raises(ValueError):
+        RunReport(project="p/q", vul_id="v", run_id="run-1", attempts=0)
 
 
 def test_lab_adapter_stub_returns_guide_signals(tmp_path: Path) -> None:
@@ -174,6 +191,7 @@ def test_lab_adapter_stub_returns_guide_signals(tmp_path: Path) -> None:
     scenario = Scenario(
         project="p",
         vul_id="v",
+        run_id="run-1",
         bug_json=tmp_path / "bug.json",
         work_dir=tmp_path / "work",
     )

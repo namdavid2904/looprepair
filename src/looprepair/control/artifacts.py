@@ -9,6 +9,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
+from looprepair.contracts.ids import assert_artifact_id
 from looprepair.contracts.models import (
     AnalyzeResult,
     Candidate,
@@ -23,6 +24,8 @@ T = TypeVar("T", bound=BaseModel)
 def analysis_cache_key(
     project: str, vul_id: str, source_hash: str, config_fingerprint: str
 ) -> str:
+    project = assert_artifact_id(project, field_name="project")
+    vul_id = assert_artifact_id(vul_id, field_name="vul_id")
     raw = f"{project}|{vul_id}|{source_hash}|{config_fingerprint}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -36,13 +39,21 @@ def compute_source_hash(paths: list[Path]) -> str:
     return h.hexdigest()
 
 
+def _store_id(kind: str, value: str) -> str:
+    try:
+        return assert_artifact_id(value, field_name=kind)
+    except ValueError as exc:
+        raise ArtifactError(str(exc)) from exc
+
+
 class ArtifactStore:
     def __init__(self, runs_dir: Path) -> None:
         self.runs_dir = runs_dir
 
     def run_dir(self, project: str, vul_id: str, run_id: str) -> Path:
-        if not run_id:
-            raise ArtifactError("run_id must be non-empty")
+        project = _store_id("project", project)
+        vul_id = _store_id("vul_id", vul_id)
+        run_id = _store_id("run_id", run_id)
         return self.runs_dir / project / vul_id / run_id
 
     def _atomic_write_text(self, path: Path, text: str) -> None:
