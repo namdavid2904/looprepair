@@ -11,6 +11,10 @@ make test
 make lint
 ```
 
+## Evaluation suite
+
+See [the experiment guide](docs/EXPERIMENTS.md) to plan campaigns, run offline fixtures, import existing run evidence, and review plausible patches.
+
 ## Who owns what
 
 | Person | Folder | Responsibility |
