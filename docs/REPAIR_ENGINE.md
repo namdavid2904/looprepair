@@ -27,7 +27,7 @@ make lint test
 ruff format --check src/looprepair/repair tests/repair
 ```
 
-The tests use benign functions and simulated provider responses. The three tests in `test_experiment_integration.py` run when the independent experiment package is available. To reproduce the combined checks, start from a committed repair-engine branch in this clone.
+The tests use benign functions and simulated provider responses. Three compatibility tests require the independent experiment package. A fourth also uses the artifact store from validation PR #4. To reproduce the combined checks, start from a committed repair-engine branch in this clone with the two referenced commits fetched. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4)
 
 ```bash
 repair_python="$PWD/.venv/bin/python"
@@ -35,9 +35,11 @@ integration_dir="$(mktemp -d /tmp/looprepair-combined.XXXXXX)"
 git worktree add --detach "$integration_dir" 2f974d101d00777b41a44d64794f40f0f42edbc3
 git diff origin/master..feat/repair-engine -- src/looprepair/repair tests/repair |
   git -C "$integration_dir" apply
+git diff 00a78c318b3e739560ba977bb438825ca4f6d2c9..3a8b52e909d574fa2baf240246cef3bff6e0d9f4 -- src/looprepair/validation |
+  git -C "$integration_dir" apply
 (
   cd "$integration_dir"
-  PYTHONPATH=src "$repair_python" -m pytest -q
+  PYTHONPATH=src "$repair_python" -m pytest -q tests/control tests/platform tests/repair
 )
 ```
 
@@ -56,6 +58,7 @@ inputs = {
         source="int total(int a, int b) { return a - b; }",
         expected_behavior="Return the sum of the two operands.",
         first_line=1,
+        source_file="src/total.c",
     )
 }
 provider = MockProvider(
@@ -76,7 +79,7 @@ candidate = adapter.generate(case, AnalyzeResult(ok=True))
 assert candidate.metadata["usage"]["requests"] == 0
 ```
 
-`generate` uses the analysis readiness bit and the approved-input resolver. `refine` accepts a candidate from the same run, case, source context, and requested configuration after compilation fails or validation remains unsuccessful. It sends the previous candidate and a short fixed outcome summary. Paths on `Scenario` and `AnalyzeResult`, raw validation diagnostics, and developer-fix artifacts remain with their respective components. The returned range describes the original supplied function. It is independent of patch-hunk prediction.
+`generate` uses the analysis readiness bit and the approved-input resolver. `refine` accepts a candidate from the same run, case, source context, and requested configuration after compilation fails or validation remains unsuccessful. It sends the previous candidate and a short fixed outcome summary. Paths on `Scenario` and `AnalyzeResult`, raw validation diagnostics, and developer-fix artifacts remain with their respective components. Provide a source-relative `source_file` and `first_line` for validation. The source filename stays local in `Candidate.metadata["file"]`, and the returned range describes the original supplied function. It is independent of patch-hunk prediction.
 
 Handle `RepairError.category.name` as a stable failure category. If `usage` is present, record its attempted requests and retries even when candidate parsing fails. Sum known tokens as known coverage, preserve missing fields, and track unresolved reservations separately from settled cost estimates. `request_timeout_seconds` is the HTTPS socket timeout. The case deadline, elapsed monotonic time, work scheduling, and checkpoint state belong to the orchestrator.
 
@@ -108,7 +111,7 @@ The repair branch declares the accounting protocol structurally, so it imports i
 | --- | --- | --- |
 | 1. Smoke | Mock generation/refinement, typed candidates, and provider usage metadata | Nam wires lifecycle and checkpoints, Batuhan supplies approved analysis, and Aarya supplies final validation evidence before the smoke comparison receives genuine records. |
 | 2. Plausibility | Stable per-case request and candidate IDs, failure categories, and credit accounting | The orchestrator supplies the round and candidate policy; the lab and validation producers supply run reports across the fixed cohort. |
-| 3. Correctness | A stable candidate ID, attempt, and revised function for the artifact store | Aarya computes a SHA-256 from the persisted patch bytes and links the candidate to its validation artifact. Independent reviewers supply human verdicts using their separate developer-fix references. |
+| 3. Correctness | A stable candidate ID, function range and source file, plus an artifact-store compatibility test | PR #4 supplies `patch`, `patch_sha256`, and `validation` on validation results. The orchestrator forwards those references to PR #3. Independent reviewers supply human verdicts using their separate developer-fix references. |
 | 4. Ablation | The repair engine reads requested flags; a location-enabled request fails before generation and ranking remains unattested | The location producer and Batuhan’s ranking component must supply effective-feature attestations and verified behavior for each condition. PR #3 requires both effective values as booleans and rejects this adapter’s partial attestation. |
 | 5. Runners | Request, retry and token counts and model identity for the team side | Nam records per-case timing and checkpoint outcomes; both producers supply matched plan conditions and equivalent approved execution evidence. |
 

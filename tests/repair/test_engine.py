@@ -61,7 +61,10 @@ def approved(project: str, case_id: str) -> RepairInput | None:
     if (project, case_id) != ("example", "arithmetic-regression"):
         return None
     return RepairInput(
-        source=_SOURCE, expected_behavior="Return the sum of both inputs.", first_line=8
+        source=_SOURCE,
+        expected_behavior="Return the sum of both inputs.",
+        first_line=8,
+        source_file="src/total.c",
     )
 
 
@@ -84,6 +87,7 @@ def test_repair_protocol_and_candidate_serialization(scenario, provider):
     assert (candidate.start_line, candidate.end_line, candidate.attempt) == (8, 10, 1)
     assert len(candidate.metadata["candidate_id"]) == 64
     assert candidate.metadata["phase"] == "generate"
+    assert candidate.metadata["file"] == "src/total.c"
     assert candidate.metadata["usage"]["origin"] == "mock"
     assert candidate.metadata["usage"]["requests"] == 0
     assert candidate.metadata["usage"]["actual_model"] is None
@@ -95,6 +99,7 @@ def test_repair_protocol_and_candidate_serialization(scenario, provider):
     }
     assert "private-marker" not in request.model_dump_json()
     assert "path-must-not-leave-lab" not in request.model_dump_json()
+    assert "src/total.c" not in request.model_dump_json()
     assert generate(adapter) == candidate
 
 
@@ -261,3 +266,9 @@ def test_malformed_candidate_is_redacted(scenario, response):
 def test_invalid_engine_config(kwargs):
     with pytest.raises(ValidationError):
         EngineSettings.model_validate(kwargs)
+
+
+@pytest.mark.parametrize("path", ["/absolute.c", "src/../parent.c"])
+def test_approved_source_file_stays_relative(path):
+    with pytest.raises(ValidationError):
+        RepairInput(source=_SOURCE, expected_behavior="Add the operands.", source_file=path)

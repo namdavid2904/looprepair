@@ -150,3 +150,45 @@ def test_candidate_usage_and_ablation_attestations_match_experiment_schema(combi
     # The suite requires a separate ranking attestation, even when requested off.
     with pytest.raises(ValueError):
         experiments.Features.model_validate(candidate.metadata["effective_features"])
+
+
+def test_validation_artifact_store_uses_candidate_evidence_contract(combined, tmp_path):
+    artifact_module = pytest.importorskip("looprepair.validation.artifacts")
+    _, _, observations = combined
+    adapter = RepairEngine(
+        EngineSettings(run_id="artifact-fixture"),
+        MockProvider('{"patched_function":"int sum(int a, int b) { return a + b; }"}'),
+        lambda *_: RepairInput(
+            source="int sum(int a, int b) { return a - b; }",
+            expected_behavior="Return the total.",
+            first_line=4,
+            source_file="src/sum.c",
+        ),
+    )
+    scenario = Scenario(
+        project="toy",
+        vul_id="addition",
+        bug_json=tmp_path / "unused.json",
+        work_dir=tmp_path,
+    )
+    candidate = adapter.generate(scenario, AnalyzeResult(ok=True))
+    candidate_id = candidate.metadata["candidate_id"]
+    assert candidate.metadata["file"] == "src/sum.c"
+    assert (candidate.start_line, candidate.end_line) == (4, 4)
+
+    store = artifact_module.ArtifactStore(tmp_path / "runs")
+    directory = store.candidate_dir(scenario.project, scenario.vul_id, candidate_id)
+    patch_path = directory / "patch.diff"
+    patch = store.write_text(patch_path, candidate.patched_function + "\n")
+    validation_path = directory / "validation.json"
+    fields = {
+        "candidate_id": candidate_id,
+        "attempt": candidate.attempt,
+        "patch": patch,
+        "patch_sha256": hashlib.sha256(patch_path.read_bytes()).hexdigest(),
+        "validation": store.ref(validation_path),
+    }
+    store.write_json(validation_path, fields)
+    evidence = observations.CandidateEvidence.model_validate(store.read_json(validation_path))
+    assert evidence.candidate_id == candidate_id
+    assert evidence.patch == f"toy/addition/candidates/{candidate_id}/patch.diff"

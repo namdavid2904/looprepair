@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from hashlib import sha256
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, StringConstraints, ValidationError, field_validator
 
 from looprepair.contracts.models import (
     AnalyzeResult,
@@ -39,6 +39,10 @@ _FEEDBACK = {
     ValidateOutcome.COMPILE_FAIL: "The previous candidate failed compilation.",
     ValidateOutcome.STILL_CRASHES: "The previous candidate did not pass validation.",
 }
+SourcePath = Annotated[
+    str,
+    StringConstraints(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"),
+]
 
 
 class RepairInput(Record):
@@ -47,6 +51,7 @@ class RepairInput(Record):
     source: str = Field(min_length=1, max_length=16000)
     expected_behavior: str = Field(min_length=1, max_length=2000)
     first_line: Limit | None = None
+    source_file: SourcePath | None = None
 
     @field_validator("source", "expected_behavior")
     @classmethod
@@ -148,7 +153,12 @@ class RepairEngine:
             raise RepairError(Failure.CONTEXT_UNAVAILABLE) from None
         if not isinstance(approved, RepairInput):
             raise RepairError(Failure.CONTEXT_UNAVAILABLE)
-        context_id = _digest(approved.source, approved.expected_behavior, str(approved.first_line))
+        context_id = _digest(
+            approved.source,
+            approved.expected_behavior,
+            str(approved.first_line),
+            approved.source_file or "",
+        )
         requested_features = self.settings.features.model_dump()
         payload = {
             "source": approved.source,
@@ -196,5 +206,6 @@ class RepairEngine:
                 "requested_features": requested_features,
                 "effective_features": {"location_prediction": False, "trace_ranking": None},
                 "usage": completion.usage.model_dump(mode="json"),
+                **({"file": approved.source_file} if approved.source_file else {}),
             },
         )
