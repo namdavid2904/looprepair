@@ -87,6 +87,7 @@ def test_repair_protocol_and_candidate_serialization(scenario, provider):
     assert (candidate.start_line, candidate.end_line, candidate.attempt) == (8, 10, 1)
     assert len(candidate.metadata["candidate_id"]) == 64
     assert candidate.metadata["phase"] == "generate"
+    assert candidate.metadata["repair_run_id"] == "campaign-smoke"
     assert candidate.metadata["file"] == "src/total.c"
     assert candidate.metadata["usage"]["origin"] == "mock"
     assert candidate.metadata["usage"]["requests"] == 0

@@ -4,10 +4,11 @@ import hashlib
 import json
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
-from looprepair.contracts.models import AnalyzeResult, Scenario
+from looprepair.contracts.models import AnalyzeResult, RunReport, Scenario, ValidateOutcome
 from looprepair.repair import (
     EngineSettings,
     Failure,
@@ -154,7 +155,7 @@ def test_candidate_usage_and_ablation_attestations_match_experiment_schema(combi
 
 def test_validation_artifact_store_uses_candidate_evidence_contract(combined, tmp_path):
     artifact_module = pytest.importorskip("looprepair.validation.artifacts")
-    _, _, observations = combined
+    _, experiments, observations = combined
     adapter = RepairEngine(
         EngineSettings(run_id="artifact-fixture"),
         MockProvider('{"patched_function":"int sum(int a, int b) { return a + b; }"}'),
@@ -192,3 +193,54 @@ def test_validation_artifact_store_uses_candidate_evidence_contract(combined, tm
     evidence = observations.CandidateEvidence.model_validate(store.read_json(validation_path))
     assert evidence.candidate_id == candidate_id
     assert evidence.patch == f"toy/addition/candidates/{candidate_id}/patch.diff"
+
+    plan = experiments.load_plan(
+        Path("experiments/phase1.toml"),
+        "artifact-fixture",
+        "a" * 40,
+    )
+    request_model = OpenAISettings.model_validate(plan.conditions.model.model_dump())
+    assert request_model.model == candidate.metadata["usage"]["requested_model"]
+    # Simulate only attestations from the hypothetical validation and ranking producers.
+    item = experiments.WorkItem(
+        experiment=experiments.Experiment.PLAUSIBLE,
+        case=experiments.Case(project=scenario.project, case_id=scenario.vul_id),
+        runner="team",
+        arm="full",
+        features=experiments.Features(
+            location_prediction=False,
+            trace_ranking=False,
+        ),
+    )
+    observation = observations.Observation(
+        slot=item.key,
+        source_run_id=candidate.metadata["operation_id"],
+        origin="mock",
+        git_commit=plan.git_commit,
+        runner="team",
+        conditions=plan.conditions,
+        effective_features=item.features,
+        report=RunReport(
+            project=scenario.project,
+            vul_id=scenario.vul_id,
+            attempts=candidate.attempt,
+            plausible=True,
+            final_outcome=ValidateOutcome.ACCEPT,
+            llm_calls=0,
+            wall_clock_seconds=0.25,
+        ),
+        timing_scope="case-excluding-setup",
+        baseline_crash_confirmed=True,
+        all_original_povs_passed=True,
+        artifacts=(evidence.validation,),
+        candidates=(evidence,),
+        candidate_list_complete=True,
+        usage=observations.Usage.model_validate(
+            {field: candidate.metadata["usage"][field] for field in observations.Usage.model_fields}
+        ),
+    )
+    observations.check_observation(plan, item, observation, "mock")
+    assert observation.elapsed == 0.25
+    assert observation.llm_calls == 0
+    with pytest.raises(ValueError, match="origin"):
+        observations.check_observation(plan, item, observation, "recorded")

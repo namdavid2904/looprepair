@@ -200,6 +200,7 @@ class RepairEngine:
             metadata={
                 "candidate_id": _digest(operation, patch),
                 "operation_id": operation,
+                "repair_run_id": self.settings.run_id,
                 "context_id": context_id,
                 "method": _METHOD,
                 "phase": phase,

@@ -2,18 +2,42 @@
 
 The repair package adds a concrete `RepairAdapter`, a deterministic fixture provider, and an OpenAI text transport. The adapter generates one candidate per call from a caller-approved function and a benign behavioral requirement. Nam owns dispatch and checkpoints, Batuhan owns analysis and ranking, and Aarya owns validation and artifacts. The shared contracts and teammate packages are unchanged.
 
-## Upstream reference
+## Upstream use and distribution
 
-The reference is LoopRepair at `d71a9387e2e793b9764c007edd17bdebfb8c3c81`. GitHub reports no repository license and the pinned tree contains a license only for the vendored Tree-sitter grammar. This branch uses the upstream behavior and paper as references and contains an independently written adapter. [Pinned source tree](https://github.com/Fino2020/LoopRepair/tree/d71a9387e2e793b9764c007edd17bdebfb8c3c81) · [LoopRepair paper](https://arxiv.org/html/2512.20203v1)
+The reference is LoopRepair at `d71a9387e2e793b9764c007edd17bdebfb8c3c81`. GitHub reports no repository license, release, or tag. The only license notice found in the pinned tree applies to the vendored Tree-sitter C grammar. The paper’s arXiv copy is CC BY 4.0. Treat the paper, upstream source and prompts, and bundled dependencies as separately licensed materials. [Pinned source tree](https://github.com/Fino2020/LoopRepair/tree/d71a9387e2e793b9764c007edd17bdebfb8c3c81) · [Paper and license](https://arxiv.org/html/2512.20203v1) · [GitHub licensing guidance](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository)
 
-| Reference inspected | What carries over |
+| Use | Finding |
 | --- | --- |
-| `src/looprepair/LLMRepair.py` | Separate model transport, initial candidate generation, and refinement. The transport uses Chat Completions, and responses become typed team `Candidate` objects. |
-| `src/prompt/` entries and the paper’s generation stage | An explicit input and output boundary. The adapter uses a separate scoped prompt and validates its JSON output. |
-| `src/looprepair/run.py`, `candidate.py`, and Sections 3 and 4.3 of the paper | The controller owns candidate selection and iteration. The paper uses five candidates per round for three rounds. The current frozen team protocol returns one candidate per call, so the adapter performs a single generation or refinement per invocation. |
-| `location.py` and the published ablation study | Requested flags are carried as metadata. Location prediction is unavailable in this adapter, and a ranking attestation belongs to the ranking component. |
+| Local research reproduction | The authors document a separate upstream checkout and publish `fino2020/looprepair:v1.0` on Docker Hub. The registry reported `linux/amd64` and tag digest `sha256:487d54cd6d8f5dce2c897c7d4f2e7218a42f31d9acb98eec2c7ee52f113c6cef` on December 13, 2026. This verifies distribution metadata. Runtime behavior and image licensing remain unverified. |
+| Reference an external installation | Keep the installation separate and ingest existing reports through PR #3. Record source SHA, image digest, platform, settings, and evidence references. This path requires no upstream source or prompt files in the team repository. |
+| Redistribute upstream source, prompts, or images | No applicable redistribution grant was found. Obtain written permission for the specific files or image parts and confirm the terms for bundled dependencies before republishing. |
+| Modify and redistribute upstream implementation | Obtain an explicit grant for modification and publication of derivative code or prompts. The paper identifies corresponding authors Xiaobing Sun (`xbsun@yzu.edu.cn`) and Sicong Cao (`sicong.cao@njupt.edu.cn`). |
 
-Function extraction from the benchmark, upstream prompt execution, PoV reproduction, and taint-guided workflows are outside this adapter’s scope. The implemented regression workflow supports offline integration and approved defensive edits. It does not establish behavioral equivalence to upstream or validate an ablation fallback. No upstream code or prompts were redistributed.
+[Artifact documentation](https://github.com/Fino2020/LoopRepair/blob/d71a9387e2e793b9764c007edd17bdebfb8c3c81/README.md) · [Registry tag metadata](https://hub.docker.com/v2/repositories/fino2020/looprepair/tags/v1.0/) · [Corresponding authors](https://arxiv.org/html/2512.20203v1)
+
+### Methodological fidelity
+
+| Dimension | Classification | Evidence or remaining gap |
+| --- | --- | --- |
+| Repair responsibilities | Compatible interface only | Initial generation and refinement return the frozen team `Candidate`. The published stages include localization and patch selection, which have separate owners here. |
+| Input and output | Intentional deviation | Upstream uses localization and paper-specific prompts. The adapter takes a caller-approved function, a benign regression requirement, and normalized feedback, then parses one JSON function. |
+| Snapshot identity against PR #3 | Verified equivalent | The planned snapshot, the local configuration, and the model ID returned by the live probe matched exactly. This check applies to the team’s snapshot identity. |
+| Upstream decoding and prompt settings | Unverified | At the pinned commit, `LLMRepair.py` selects the generic `gpt-4o-mini` alias and its Chat Completions calls omit explicit temperature, top-p, seed, and output caps. The published experiment’s effective defaults and snapshot remain unresolved. |
+| Candidate and iteration policy | Blocked by another component | Section 4.3 reports five candidates each round for three rounds. This adapter emits one candidate per invocation. Nam and Batuhan need to supply the round, candidate, selection, and stopping policy. |
+| Component boundaries | Compatible interface only | The control, repair, lab, validation, and report contracts compose in synthetic tests. Production execution still needs Nam’s control plane and the lab interfaces. |
+| Validation assumptions | Compatible interface only | PR #4 emits the planned policy ID `compile-and-all-original-povs`, baseline confirmation, patch digest, and validation reference. The paper also discusses additional fuzz-generated checks. Report that coverage separately and verify real parity before interpreting results. |
+| Equivalent experiment conditions | Unverified | Registry digest and platform are available. Both producers must attest benchmark revision, immutable image, model and decoding settings, budgets, resource limits, and validation policy. |
+| Ablation | Blocked by another component | Location-enabled requests fail explicitly. The ranking producer supplies its effective flag. Verified disabled-stage behavior is still required for all four arms. |
+| Orchestration and timing | Unverified | Upstream documents Ubuntu 22.04 under WSL2 and Python 3.9.11. PR #3’s SQLite state checkpoints evidence ingestion. Nam’s production stages, setup exclusion, interruption, and recovery still need measurement under matched conditions. |
+| Research-relevant generation differences | Intentional deviation | Scoped defensive inputs, explicit caps, strict response parsing, and conservative request accounting are implemented for this adapter. Function extraction and the original location- and trace-guided method remain outside its implementation. |
+
+[Published methodology, Sections 3 and 4](https://arxiv.org/html/2512.20203v1#S3) · [Pinned repair module](https://github.com/Fino2020/LoopRepair/blob/d71a9387e2e793b9764c007edd17bdebfb8c3c81/src/looprepair/LLMRepair.py)
+
+### External evidence handoff
+
+PR #3 already imports recorded evidence. Keep any authorized upstream installation outside the team checkout and give the original evidence producer a unique per-case source run ID. Preserve a manifest alongside the source reports with the artifact SHA, immutable image reference, execution platform, benchmark revision, requested and effective settings, model identity, case timing scope, and result artifact references. The importer accepts `upstream-untouched` or `upstream-adapted`; record the adapter revision for an adapted run and keep the original reports available. Template values and model defaults are insufficient for RQ4 matching. The team adapter does not launch the external artifact. [PR #3 import guide](https://github.com/namdavid2904/looprepair/blob/2f974d101d00777b41a44d64794f40f0f42edbc3/docs/EXPERIMENTS.md#importing-existing-run-evidence)
+
+Use `fino2020/looprepair@sha256:487d54cd6d8f5dce2c897c7d4f2e7218a42f31d9acb98eec2c7ee52f113c6cef` in the evidence plan only when it matches the producer’s recorded image. The existing PR #3 plan uses a mutable tag as its planning default.
 
 ## Setup and offline checks
 
@@ -33,19 +57,20 @@ The tests use benign functions and simulated provider responses. Three compatibi
 repair_python="$PWD/.venv/bin/python"
 integration_dir="$(mktemp -d /tmp/looprepair-combined.XXXXXX)"
 git worktree add --detach "$integration_dir" 2f974d101d00777b41a44d64794f40f0f42edbc3
-git diff origin/master..feat/repair-engine -- src/looprepair/repair tests/repair |
+git diff 00a78c318b3e739560ba977bb438825ca4f6d2c9..feat/repair-engine -- src/looprepair/repair tests/repair |
   git -C "$integration_dir" apply
-git diff 00a78c318b3e739560ba977bb438825ca4f6d2c9..3a8b52e909d574fa2baf240246cef3bff6e0d9f4 -- src/looprepair/validation |
-  git -C "$integration_dir" apply
+git diff 00a78c318b3e739560ba977bb438825ca4f6d2c9..3a8b52e909d574fa2baf240246cef3bff6e0d9f4 -- src/looprepair/validation tests/validation |
+  git -C "$integration_dir" apply --whitespace=nowarn
 (
   cd "$integration_dir"
-  PYTHONPATH=src "$repair_python" -m pytest -q tests/control tests/platform tests/repair
+  PYTHONPATH=src "$repair_python" -m pytest -q \
+    tests/control tests/platform tests/repair tests/validation/test_summarize.py
 )
 ```
 
 ## Handoff for Nam
 
-Instantiate `RepairEngine(settings, provider, approved_input)`. Use a stable `EngineSettings.run_id` per campaign, arm, runner, and trial namespace. The engine hashes this ID with the case identity and attempt to obtain a stable operation ID. Use the same namespace after resumption, and create a new namespace for deliberately separate trials. Persist the candidate before advancing to validation. If a paid response closed the operation before the candidate checkpoint was written, accounting refuses another call for that operation. Surface the checkpoint gap for reconciliation.
+Instantiate `RepairEngine(settings, provider, approved_input)`. Use a stable `EngineSettings.run_id` per campaign, arm, runner, and trial namespace. Candidates preserve it as `repair_run_id`. The engine hashes this ID with the case identity and attempt to obtain a stable operation ID. The orchestrator supplies a separate `Observation.source_run_id` unique to each source case-run. Use the same repair namespace after resumption, and create a new namespace for deliberately separate trials. Persist the candidate before advancing to validation. If a paid response closed the operation before the candidate checkpoint was written, accounting refuses another call for that operation. Surface the checkpoint gap for reconciliation.
 
 ```python
 from pathlib import Path
@@ -85,9 +110,9 @@ Handle `RepairError.category.name` as a stable failure category. If `usage` is p
 
 ## OpenAI and the experiment budget
 
-The provider uses the text-only Chat Completions API with one completion, standard service tier, explicit output limits, and response-model checking. It reads `OPENAI_API_KEY` from the local process environment. The experiment suite’s ignored `.env` can supply those values through a trusted local launcher. Keep `OPENAI_MODEL` unset or set to the exact configured snapshot. The local file was verified to contain a credential and the generic `gpt-4o-mini` alias. The application rejects an alias when its configuration pins `gpt-4o-mini-2024-07-18`. For a deliberate model change, use a supported snapshot and supply its verified context window and pricing. [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+The provider uses text-only Chat Completions with one completion, standard service tier, explicit output limits, and response-model checking. It reads `OPENAI_API_KEY` from the process environment. The ignored local `.env` was verified to contain a credential and the exact configured model `gpt-4o-mini-2024-07-18`. A trusted local launcher can supply those variables. The default experiment plan pins temperature 1.0, top-p 1.0, 2,048 output tokens, a 60-second socket timeout, and at most one retry per operation. [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 
-The public model reference lists a 128,000-token context window for the pinned snapshot. OpenAI lists standard rates of $0.15 per million uncached input tokens and $0.60 per million output tokens and lists January 14, 2027 as the scheduled shutdown. Account-specific access was untested. [Model reference](https://developers.openai.com/api/docs/models/gpt-4o-mini) · [Pricing](https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true) · [Deprecations](https://developers.openai.com/api/docs/deprecations)
+As checked on December 13, 2026, OpenAI lists a 128,000-token context window, standard rates of $0.15 per million uncached input tokens and $0.60 per million output tokens, and a scheduled shutdown of January 14, 2027. OpenAI lists `gpt-6-luna` as the successor. Any model change requires a separately labeled experiment configuration with fresh pricing and endpoint verification. [Model reference](https://developers.openai.com/api/docs/models/gpt-4o-mini) · [Pricing](https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true) · [Deprecations](https://developers.openai.com/api/docs/deprecations)
 
 With both PRs integrated, pass the same PR #3 `Budget` instance or the same configured SQLite ledger to each OpenAI client:
 
@@ -103,16 +128,26 @@ provider = OpenAIProvider(settings, ledger)
 
 Each request requires a reservation against the complete context-window bound plus the configured maximum output. Every confirmed rate-limit retry gets a separate reservation. Quota, credential, and model errors close the logical operation. Definitively rejected requests without usage retain a conservative estimate. An ambiguous response, timeout or model mismatch holds the reservation and prevents further funded requests through that ledger until reconciliation. The provider never bypasses reservations for automatic HTTP or SDK retries. Use one ledger for the funded phase and reconcile held requests before attempting new ones. Usage and price estimates remain subject to provider billing.
 
-The repair branch declares the accounting protocol structurally, so it imports independently of PR #3 and introduces no separate ledger. The combined test at `2f974d1` used a temporary $0.25 test ledger and simulated HTTP responses to verify retries, deduplication, unresolved charges, and schema compatibility. No paid request used the optional $0.25 verification allocation.
+The repair branch declares the accounting protocol structurally. Tests use PR #3’s real ledger with simulated HTTP responses to verify retries, deduplication, and unresolved charges.
+
+### Live connectivity receipt
+
+On December 13, 2026, `OpenAIProvider.check_model_access()` authenticated successfully using the read-only model metadata endpoint. One benign completion then returned the exact configured snapshot and the expected `OK`. The probe used temperature 0, top-p 1.0, eight maximum output tokens, a 15-second socket timeout, and zero retries. No benchmark or repair content was sent. [Model metadata endpoint](https://developers.openai.com/api/reference/resources/models/methods/retrieve)
+
+The single-request reservation was $0.019205 within the authorized $0.25 suballocation. OpenAI reported 23 input tokens and one output token. At the verified rate, the estimate was $0.00000405 before rounding. The PR #3 ledger recorded $0.000005 with zero outstanding reservations. Count that amount against the $2.00 Phase 1 allowance. The receipt is in the ignored `runs/provider-connectivity/phase1-connectivity.sqlite3` ledger. Provider billing remains the source for the exact charge. The probe is connectivity evidence only.
 
 ## Experiment integration
 
-| Experiment | Available now | Remaining handoff |
+The fetched control-plane branch at `909a540` provides protocols and CI. The concrete runner is pending. Batuhan’s lab branch at `e2b32e4` provides setup scripts and historical result files. Validation PR #4 at `3a8b52e` supplies concrete validation and artifact interfaces. PR #3 at `2f974d1` supplies the plans, report importer, metrics, and review queue. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4) · [Experiment PR #3](https://github.com/namdavid2904/looprepair/pull/3)
+
+| Experiment | Ready now | Dependency before genuine execution or interpretation |
 | --- | --- | --- |
-| 1. Smoke | Mock generation/refinement, typed candidates, and provider usage metadata | Nam wires lifecycle and checkpoints, Batuhan supplies approved analysis, and Aarya supplies final validation evidence before the smoke comparison receives genuine records. |
-| 2. Plausibility | Stable per-case request and candidate IDs, failure categories, and credit accounting | The orchestrator supplies the round and candidate policy; the lab and validation producers supply run reports across the fixed cohort. |
-| 3. Correctness | A stable candidate ID, function range and source file, plus an artifact-store compatibility test | PR #4 supplies `patch`, `patch_sha256`, and `validation` on validation results. The orchestrator forwards those references to PR #3. Independent reviewers supply human verdicts using their separate developer-fix references. |
-| 4. Ablation | The repair engine reads requested flags; a location-enabled request fails before generation and ranking remains unattested | The location producer and Batuhan’s ranking component must supply effective-feature attestations and verified behavior for each condition. PR #3 requires both effective values as booleans and rejects this adapter’s partial attestation. |
-| 5. Runners | Request, retry and token counts and model identity for the team side | Nam records per-case timing and checkpoint outcomes; both producers supply matched plan conditions and equivalent approved execution evidence. |
+| 1. Smoke | Experiment plan, Table 2 comparison, candidate, and usage interfaces | Nam wires the lifecycle and checkpointing. Batuhan and Aarya supply approved analysis and validation evidence for the fixed cases. Confirm the pinned upstream reference conditions before interpreting agreements. |
+| 2. Plausibility | Cohort selection, report importer, stable IDs, and accounting | Nam and Batuhan supply the round and selection policy. Batuhan and Aarya confirm baselines and validation coverage for the cohort. |
+| 3. Correctness | Review packet and artifact schemas, digest and source range verified with fixtures | Nam forwards PR #4’s `patch`, `patch_sha256`, and `validation` references. Reviewers need genuine candidates, verified developer fixes, and independent verdicts. |
+| 4. Ablation | Four planned arms and explicit unsupported location behavior in this adapter | The location and ranking producers must supply verified fallback behavior and attest to both effective flags. PR #3 rejects partial attestations. Nam enforces otherwise identical conditions. |
+| 5. Runners | Planned paired metrics, model usage, and an immutable upstream image reference | Nam records comparable setup, case timing, and checkpoint outcomes. Both producers must attest to matching conditions and disclose their runner provenance before paired inference. |
 
 In PR #3, map `Candidate.metadata["usage"]` fields `actual_model`, `input_tokens`, `output_tokens`, `retries`, and `estimated_cost_microdollars` to the observation’s `Usage` object after aggregating all attempts. Map `requests` to `RunReport.llm_calls`. Attach unresolved reservations separately in the originating telemetry. Pass `candidate_id` and `attempt` to `CandidateEvidence` along with the persisted patch digest and artifact references. Populate `effective_features` from actual producers. Unavailable evidence remains unavailable in Phase 1 reporting.
+
+Before interpreting genuine results, obtain one complete provenance and validation record per eligible case, verify the plan and output mappings, and reconcile all requests with Phase 1 accounting. Keep genuine, blocked, skipped, and mock observations distinct. The combined fixture tests verify that PR #3 rejects mock evidence when import requires recorded evidence.
