@@ -1,0 +1,133 @@
+"""Contract round-trip and enum exhaustiveness tests (no Docker / LLM)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from looprepair.contracts.models import (
+    AnalyzeResult,
+    Candidate,
+    RunReport,
+    Scenario,
+    StageTiming,
+    ValidateOutcome,
+    ValidateResult,
+)
+from looprepair.lab.base import LabAdapter
+from looprepair.repair.base import RepairAdapter
+
+
+def test_validate_outcome_exhaustiveness() -> None:
+    assert {o.value for o in ValidateOutcome} == {
+        "accept",
+        "compile_fail",
+        "still_crashes",
+        "timeout",
+        "error",
+    }
+
+
+def test_scenario_candidate_round_trip(tmp_path: Path) -> None:
+    scenario = Scenario(
+        project="libxml2",
+        vul_id="CVE-2017-5969",
+        bug_json=tmp_path / "bug.json",
+        work_dir=tmp_path / "work",
+    )
+    payload = scenario.model_dump(mode="json")
+    restored = Scenario.model_validate(payload)
+    assert restored == scenario
+
+    candidate = Candidate(
+        patched_function="int foo(void) { return 0; }",
+        start_line=10,
+        end_line=20,
+        attempt=1,
+        metadata={"source": "generate"},
+    )
+    restored_c = Candidate.model_validate(candidate.model_dump(mode="json"))
+    assert restored_c == candidate
+
+
+def test_analyze_validate_report_round_trip(tmp_path: Path) -> None:
+    analyze = AnalyzeResult(
+        ok=True,
+        localization_path=tmp_path / "loc.json",
+        taint_path=tmp_path / "taint.json",
+        bug_type="heap-buffer-overflow",
+    )
+    validate = ValidateResult(
+        outcome=ValidateOutcome.COMPILE_FAIL,
+        message="missing semicolon",
+    )
+    report = RunReport(
+        project="libxml2",
+        vul_id="CVE-2017-5969",
+        attempts=2,
+        plausible=False,
+        resumed=True,
+        llm_calls=2,
+        wall_clock_seconds=12.5,
+        timings=[
+            StageTiming(stage="analyze", seconds=3.0),
+            StageTiming(stage="validate", seconds=1.5),
+        ],
+        errors=["interrupted once"],
+        final_outcome=ValidateOutcome.COMPILE_FAIL,
+    )
+
+    assert AnalyzeResult.model_validate(analyze.model_dump(mode="json")) == analyze
+    assert ValidateResult.model_validate(validate.model_dump(mode="json")) == validate
+    assert RunReport.model_validate(report.model_dump(mode="json")) == report
+
+
+def test_lab_and_repair_protocols_are_structural() -> None:
+    class FakeLab:
+        def rebuild(self, scenario: Scenario) -> None:
+            return None
+
+        def analyze(self, scenario: Scenario) -> AnalyzeResult:
+            return AnalyzeResult(ok=False, skip_reason="fixture")
+
+        def validate(self, scenario: Scenario, candidate: Candidate) -> ValidateResult:
+            return ValidateResult(outcome=ValidateOutcome.ACCEPT)
+
+        def analyze_for_guide(
+            self, scenario: Scenario, candidate: Candidate
+        ) -> AnalyzeResult:
+            return AnalyzeResult(ok=True)
+
+    class FakeRepair:
+        def generate(self, scenario: Scenario, analyze: AnalyzeResult) -> Candidate:
+            return Candidate(patched_function="x", attempt=1)
+
+        def refine(
+            self,
+            scenario: Scenario,
+            analyze: AnalyzeResult,
+            prev_candidate: Candidate,
+            prev_validate: ValidateResult,
+        ) -> Candidate:
+            return Candidate(patched_function="y", attempt=2)
+
+    def uses_lab(lab: LabAdapter) -> None:
+        assert lab is not None
+
+    def uses_repair(repair: RepairAdapter) -> None:
+        assert repair is not None
+
+    uses_lab(FakeLab())
+    uses_repair(FakeRepair())
+
+
+@pytest.mark.parametrize("outcome", list(ValidateOutcome))
+def test_validate_result_accepts_all_outcomes(outcome: ValidateOutcome) -> None:
+    result = ValidateResult(outcome=outcome)
+    assert ValidateResult.model_validate(result.model_dump(mode="json")).outcome == outcome
+
+
+def test_run_report_default_schema_version() -> None:
+    report = RunReport(project="p", vul_id="v", attempts=0)
+    assert report.schema_version == "1"
