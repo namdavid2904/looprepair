@@ -3,6 +3,7 @@
 from looprepair.contracts.models import (
     AnalyzeResult,
     Candidate,
+    GuideSignals,
     RunReport,
     Scenario,
     StageTiming,
@@ -13,6 +14,7 @@ from looprepair.contracts.models import (
 __all__ = [
     "AnalyzeResult",
     "Candidate",
+    "GuideSignals",
     "RunReport",
     "Scenario",
     "StageTiming",

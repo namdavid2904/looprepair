@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from looprepair.contracts.models import AnalyzeResult, Candidate, Scenario, ValidateResult
+from looprepair.contracts.models import (
+    AnalyzeResult,
+    Candidate,
+    GuideSignals,
+    Scenario,
+    ValidateResult,
+)
 
 
 class LabAdapter(Protocol):
@@ -21,5 +27,5 @@ class LabAdapter(Protocol):
 
     def analyze_for_guide(
         self, scenario: Scenario, candidate: Candidate
-    ) -> AnalyzeResult:
-        """Gather CWE / sink / taint signals used for TSC ranking."""
+    ) -> GuideSignals:
+        """Gather compact CWE / sink / taint signals used for ranking."""

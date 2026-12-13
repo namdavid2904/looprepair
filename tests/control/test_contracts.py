@@ -9,6 +9,7 @@ import pytest
 from looprepair.contracts.models import (
     AnalyzeResult,
     Candidate,
+    GuideSignals,
     RunReport,
     Scenario,
     StageTiming,
@@ -96,8 +97,8 @@ def test_lab_and_repair_protocols_are_structural() -> None:
 
         def analyze_for_guide(
             self, scenario: Scenario, candidate: Candidate
-        ) -> AnalyzeResult:
-            return AnalyzeResult(ok=True)
+        ) -> GuideSignals:
+            return GuideSignals(cwe="CWE-119", sink="memcpy")
 
     class FakeRepair:
         def generate(self, scenario: Scenario, analyze: AnalyzeResult) -> Candidate:
@@ -131,3 +132,52 @@ def test_validate_result_accepts_all_outcomes(outcome: ValidateOutcome) -> None:
 def test_run_report_default_schema_version() -> None:
     report = RunReport(project="p", vul_id="v", attempts=0)
     assert report.schema_version == "1"
+
+
+def test_guide_signals_round_trip() -> None:
+    raw = GuideSignals(
+        cwe="CWE-119", sink="memcpy", taint_summary="src→sink"
+    ).model_dump_json()
+    loaded = GuideSignals.model_validate_json(raw)
+    assert loaded.cwe == "CWE-119"
+    assert loaded.sink == "memcpy"
+    assert loaded.taint_summary == "src→sink"
+
+
+def test_run_report_identity_defaults() -> None:
+    report = RunReport(project="p", vul_id="v", attempts=0)
+    assert report.run_id == ""
+    assert report.experiment_id is None
+    assert report.model_name is None
+    assert report.config_fingerprint is None
+    assert report.analysis_cache_hit is None
+
+
+def test_lab_adapter_stub_returns_guide_signals(tmp_path: Path) -> None:
+    class StubLab:
+        def rebuild(self, scenario: Scenario) -> None:
+            return None
+
+        def analyze(self, scenario: Scenario) -> AnalyzeResult:
+            return AnalyzeResult(ok=True)
+
+        def validate(
+            self, scenario: Scenario, candidate: Candidate
+        ) -> ValidateResult:
+            return ValidateResult(outcome=ValidateOutcome.ACCEPT)
+
+        def analyze_for_guide(
+            self, scenario: Scenario, candidate: Candidate
+        ) -> GuideSignals:
+            return GuideSignals(cwe="CWE-119")
+
+    scenario = Scenario(
+        project="p",
+        vul_id="v",
+        bug_json=tmp_path / "bug.json",
+        work_dir=tmp_path / "work",
+    )
+    candidate = Candidate(patched_function="x", attempt=1)
+    lab: LabAdapter = StubLab()
+    signals = lab.analyze_for_guide(scenario, candidate)
+    assert signals.cwe == "CWE-119"

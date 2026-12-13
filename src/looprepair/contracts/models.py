@@ -57,6 +57,15 @@ class ValidateResult(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class GuideSignals(BaseModel):
+    """Compact ranking signals from lab (no raw taint logs)."""
+
+    cwe: str | None = None
+    sink: str | None = None
+    taint_summary: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class StageTiming(BaseModel):
     """Wall time for one named stage in the control-plane FSM."""
 
@@ -65,11 +74,16 @@ class StageTiming(BaseModel):
 
 
 class RunReport(BaseModel):
-    """Per-vulnerability run report under runs/<project>/<vul_id>/report.json."""
+    """Per-vulnerability run report under runs/<project>/<vul_id>/<run_id>/report.json."""
 
     schema_version: str = "1"
     project: str
     vul_id: str
+    run_id: str = ""
+    experiment_id: str | None = None
+    model_name: str | None = None
+    config_fingerprint: str | None = None
+    analysis_cache_hit: bool | None = None
     attempts: int = Field(ge=0)
     plausible: bool = False
     resumed: bool = False
