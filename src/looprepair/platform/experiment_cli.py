@@ -42,6 +42,15 @@ def write_json(root: Path, name: str, payload: object) -> None:
     atomic_write(root / name, json.dumps(payload, indent=2, allow_nan=False) + "\n")
 
 
+def _csv_value(key: str, value: object) -> object:
+    if key in {"paper", "artifacts"}:
+        return json.dumps(value)
+    # Shared run IDs can start with spreadsheet formula markers.
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
 def write_reports(
     root: Path,
     campaign: Campaign,
@@ -75,13 +84,7 @@ def write_reports(
             },
         )
         write_json(root, "summary.json", summary)
-        csv_rows = [
-            {
-                key: json.dumps(value) if key in {"paper", "artifacts"} else value
-                for key, value in row.items()
-            }
-            for row in rows
-        ]
+        csv_rows = [{key: _csv_value(key, value) for key, value in row.items()} for row in rows]
         stream = io.StringIO(newline="")
         writer = csv.DictWriter(stream, fieldnames=list(csv_rows[0]))
         writer.writeheader()

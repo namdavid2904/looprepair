@@ -621,3 +621,38 @@ def test_default_output_uses_experiment_directory(tmp_path, monkeypatch):
     assert main(["--config", str(config), "--git-commit", REVISION, "--run-id", "fixture"]) == 0
     assert (tmp_path / "experiments/out/fixture/cases.csv").is_file()
     assert not (tmp_path / "runs").exists()
+
+
+def test_csv_escapes_formula_like_run_ids_but_json_preserves_them(tmp_path, pinned_config):
+    plan = load_plan(pinned_config, "csv-ids", REVISION)
+    item = plan.work[0]
+    observation = example(plan, item, source_run_id="=1+1")
+    evidence = tmp_path / "evidence.json"
+    evidence.write_text(observation.model_dump_json(exclude_unset=True))
+    assert (
+        main(
+            [
+                "--config",
+                str(pinned_config),
+                "--mode",
+                "import",
+                "--run-id",
+                plan.run_id,
+                "--git-commit",
+                REVISION,
+                "--evidence",
+                str(evidence),
+                "--output",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    root = tmp_path / plan.run_id
+    with (root / "cases.csv").open(newline="") as stream:
+        row = next(csv.DictReader(stream))
+    assert row["report_run_id"] == "'=1+1"
+    assert row["source_run_id"] == "'=1+1"
+    assert (
+        json.loads((root / "observations.json").read_text())[item.key]["report"]["run_id"] == "=1+1"
+    )
