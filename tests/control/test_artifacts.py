@@ -128,3 +128,27 @@ def test_cache_key_matches_helper(tmp_path: Path) -> None:
     assert store.cache_key_matches("p", "v", "run-1", key) is True
     assert store.cache_key_matches("p", "v", "run-1", "other") is False
     assert store.cache_key_matches("p", "v", "missing-run", key) is False
+
+
+def test_completed_attempts_and_has_helpers(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path)
+    assert store.completed_attempts("p", "v", "run-1") == []
+    store.save_candidate("p", "v", "run-1", Candidate(patched_function="a", attempt=1))
+    assert store.has_candidate("p", "v", "run-1", 1) is True
+    assert store.has_validate("p", "v", "run-1", 1) is False
+    assert store.completed_attempts("p", "v", "run-1") == []
+    store.save_validate(
+        "p", "v", "run-1", 1, ValidateResult(outcome=ValidateOutcome.STILL_CRASHES)
+    )
+    store.save_candidate("p", "v", "run-1", Candidate(patched_function="b", attempt=2))
+    store.save_validate("p", "v", "run-1", 2, ValidateResult(outcome=ValidateOutcome.ACCEPT))
+    assert store.completed_attempts("p", "v", "run-1") == [1, 2]
+
+
+def test_completed_attempts_raises_on_corrupt_validate(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path)
+    store.save_candidate("p", "v", "run-1", Candidate(patched_function="a", attempt=1))
+    bad = store.run_dir("p", "v", "run-1") / "validate_attempt_1.json"
+    bad.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(ArtifactError, match="corrupt"):
+        store.completed_attempts("p", "v", "run-1")

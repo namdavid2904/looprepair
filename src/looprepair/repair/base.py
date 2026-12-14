@@ -7,6 +7,7 @@ from typing import Protocol
 from looprepair.contracts.models import (
     AnalyzeResult,
     Candidate,
+    GuideSignals,
     Scenario,
     ValidateResult,
 )
@@ -24,5 +25,6 @@ class RepairAdapter(Protocol):
         analyze: AnalyzeResult,
         prev_candidate: Candidate,
         prev_validate: ValidateResult,
+        guide: GuideSignals,
     ) -> Candidate:
         """Produce a refined candidate after a non-accept validation."""

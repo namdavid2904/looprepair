@@ -130,3 +130,33 @@ class ArtifactStore:
             return self.load_cache_key(project, vul_id, run_id) == key
         except ArtifactError:
             return False
+
+    def has_candidate(self, project: str, vul_id: str, run_id: str, attempt: int) -> bool:
+        path = self.run_dir(project, vul_id, run_id) / f"candidate_attempt_{attempt}.json"
+        return path.is_file()
+
+    def has_validate(self, project: str, vul_id: str, run_id: str, attempt: int) -> bool:
+        path = self.run_dir(project, vul_id, run_id) / f"validate_attempt_{attempt}.json"
+        return path.is_file()
+
+    def completed_attempts(self, project: str, vul_id: str, run_id: str) -> list[int]:
+        """Sorted attempt numbers with both candidate and validate checkpoints.
+
+        Loads both files so corrupt JSON raises ArtifactError instead of being skipped.
+        """
+        root = self.run_dir(project, vul_id, run_id)
+        if not root.is_dir():
+            return []
+        attempts: list[int] = []
+        for path in root.glob("candidate_attempt_*.json"):
+            suffix = path.name.removeprefix("candidate_attempt_").removesuffix(".json")
+            try:
+                attempt = int(suffix)
+            except ValueError:
+                continue
+            if not self.has_validate(project, vul_id, run_id, attempt):
+                continue
+            self.load_candidate(project, vul_id, run_id, attempt)
+            self.load_validate(project, vul_id, run_id, attempt)
+            attempts.append(attempt)
+        return sorted(attempts)

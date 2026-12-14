@@ -110,6 +110,7 @@ def test_lab_and_repair_protocols_are_structural() -> None:
             analyze: AnalyzeResult,
             prev_candidate: Candidate,
             prev_validate: ValidateResult,
+            guide: GuideSignals,
         ) -> Candidate:
             return Candidate(patched_function="y", attempt=2)
 
