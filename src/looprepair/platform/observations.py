@@ -110,7 +110,7 @@ class Observation(Record):
     def keep_evaluation_fields(cls, value: object) -> object:
         # Free-form upstream diagnostics and metadata remain in the source artifact.
         if isinstance(value, RunReport):
-            value = {**value.model_dump(exclude_unset=True), "schema_version": value.schema_version}
+            value = value.with_measurement_provenance().model_dump(exclude_unset=True)
         if isinstance(value, dict):
             if "schema_version" not in value:
                 raise PydanticCustomError(
@@ -135,10 +135,13 @@ class Observation(Record):
                 "skip",
                 "llm_calls",
                 "wall_clock_seconds",
+                "measured_fields",
                 "final_outcome",
                 "errors",
             }
-            value = {key: item for key, item in value.items() if key in fields}
+            value = RunReport.normalize_wire_measurements(
+                {key: item for key, item in value.items() if key in fields}
+            )
             for field, redaction in (("skip", "source_report_skipped"), ("errors", ["redacted"])):
                 if value.get(field):
                     value[field] = redaction

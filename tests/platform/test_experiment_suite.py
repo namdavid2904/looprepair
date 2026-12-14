@@ -12,9 +12,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from looprepair.contracts.models import RunReport, ValidateOutcome
+from looprepair.contracts.models import RunReport, StageTiming, ValidateOutcome
+from looprepair.control.artifacts import ArtifactStore
 from looprepair.platform.campaign import Campaign
-from looprepair.platform.experiment_cli import main
+from looprepair.platform.experiment_cli import main, markdown_summary
 from looprepair.platform.experiment_metrics import summarize
 from looprepair.platform.experiments import (
     VARIANTS,
@@ -656,3 +657,223 @@ def test_csv_escapes_formula_like_run_ids_but_json_preserves_them(tmp_path, pinn
     assert (
         json.loads((root / "observations.json").read_text())[item.key]["report"]["run_id"] == "=1+1"
     )
+
+
+def _steady_runner_pair(plan):
+    steady = [
+        item
+        for item in plan.work
+        if item.experiment == Experiment.RUNNERS and item.trial == "steady"
+    ]
+    team = next(item for item in steady if item.runner == "team")
+    upstream = next(item for item in steady if item.case == team.case and item.runner == "upstream")
+    return team, upstream
+
+
+def test_minimal_artifact_report_does_not_invent_measurements(tmp_path, plan):
+    team, upstream = _steady_runner_pair(plan)
+    report = RunReport(
+        project=team.case.project, vul_id=team.case.case_id, run_id="minimal", attempts=0
+    )
+    report.timings.append(StageTiming(stage="fixture", seconds=0.5))
+    report.errors.append("fixture diagnostic")
+    store = ArtifactStore(tmp_path)
+    path = store.save_report(report.project, report.vul_id, report.run_id, report)
+    saved = json.loads(path.read_text())
+    assert saved["schema_version"] == "2"
+    assert saved["timings"] == [{"stage": "fixture", "seconds": 0.5}]
+    assert saved["errors"] == ["fixture diagnostic"]
+    assert "llm_calls" not in saved and "wall_clock_seconds" not in saved
+
+    loaded = store.load_report(report.project, report.vul_id, report.run_id)
+    observation = example(
+        plan,
+        team,
+        source_run_id=report.run_id,
+        report=loaded,
+        outcome=ValidateOutcome.COMPILE_FAIL,
+    )
+    rows, summary = report_summary(
+        plan,
+        {
+            team.key: observation,
+            upstream.key: example(plan, upstream),
+        },
+    )
+    row = next(row for row in rows if row["slot"] == team.key)
+    assert row["llm_calls"] is None and row["elapsed_seconds"] is None
+    assert summary["runners"]["total_llm_calls"] == {"n": 0, "team": None, "upstream": None}
+    assert summary["runners"]["median_case_seconds"] == {"n": 0, "team": None, "upstream": None}
+
+
+@pytest.mark.parametrize(
+    "measurements",
+    [
+        {},
+        {"llm_calls": 0},
+        {"wall_clock_seconds": 0.0},
+        {"llm_calls": 3, "wall_clock_seconds": 2.5},
+    ],
+)
+def test_artifact_measurements_survive_import_and_sqlite(tmp_path, pinned_config, measurements):
+    plan = load_plan(pinned_config, "measurement-roundtrip", REVISION)
+    team, upstream = _steady_runner_pair(plan)
+    report = RunReport(
+        project=team.case.project,
+        vul_id=team.case.case_id,
+        run_id="measured",
+        analysis_cache_hit=False,
+        final_outcome=ValidateOutcome.COMPILE_FAIL,
+        attempts=1,
+    )
+    for field, value in measurements.items():
+        setattr(report, field, value)
+    store = ArtifactStore(tmp_path / "runs")
+    path = store.save_report(report.project, report.vul_id, report.run_id, report)
+    saved = json.loads(path.read_text())
+    assert set(saved["measured_fields"]) == set(measurements)
+    for key in ("llm_calls", "wall_clock_seconds"):
+        assert (key in saved) == (key in measurements)
+
+    # Even a full dump of a modern report cannot make an omitted measurement explicit.
+    loaded = store.load_report(report.project, report.vul_id, report.run_id)
+    observation = example(
+        plan,
+        team,
+        source_run_id=report.run_id,
+        outcome=ValidateOutcome.COMPILE_FAIL,
+        report=loaded.model_dump(mode="json"),
+    )
+    database = tmp_path / "campaign.sqlite3"
+    with closing(Campaign(database, plan, Mode.IMPORT)) as campaign:
+        assert campaign.record(team, observation)
+        assert campaign.record(upstream, example(plan, upstream))
+    with closing(Campaign(database, plan, Mode.IMPORT)) as campaign:
+        seen = campaign.observations()
+        assert not campaign.record(team, observation)
+    assert seen[team.key].llm_calls == measurements.get("llm_calls")
+    assert seen[team.key].elapsed == measurements.get("wall_clock_seconds")
+    _, summary = report_summary(plan, seen)
+    comparison = summary["runners"]
+    assert comparison["comparable_cases"] == [team.case.key]
+    for field, key, upstream_value in (
+        ("llm_calls", "total_llm_calls", 2),
+        ("wall_clock_seconds", "median_case_seconds", 10.0),
+    ):
+        assert comparison[key] == {
+            "n": int(field in measurements),
+            "team": measurements.get(field),
+            "upstream": upstream_value if field in measurements else None,
+        }
+
+
+def test_legacy_default_filled_reports_stay_unmeasured_on_reload(tmp_path, pinned_config):
+    plan = load_plan(pinned_config, "legacy-measurements", REVISION)
+    team, upstream = _steady_runner_pair(plan)
+    observation = example(plan, team, outcome=ValidateOutcome.COMPILE_FAIL)
+    old_evidence = observation.model_dump(mode="json", exclude_unset=True)
+    old_evidence["report"].pop("measured_fields")
+    old_evidence["report"].update(llm_calls=0, wall_clock_seconds=0.0)
+    store = ArtifactStore(tmp_path / "runs")
+    report = observation.report
+    assert report is not None
+    path = store.run_dir(report.project, report.vul_id, report.run_id) / "report.json"
+    path.parent.mkdir(parents=True)
+    legacy_artifact = report.model_dump(mode="json")
+    legacy_artifact.pop("measured_fields")
+    legacy_artifact.update(llm_calls=0, wall_clock_seconds=0.0)
+    path.write_text(json.dumps(legacy_artifact))
+    old_report = store.load_report(report.project, report.vul_id, report.run_id)
+    assert not {"llm_calls", "wall_clock_seconds"} & old_report.model_fields_set
+    # Saving the loaded report cannot retroactively attest to the legacy defaults.
+    store.save_report(report.project, report.vul_id, report.run_id, old_report)
+    assert json.loads(path.read_text())["measured_fields"] == []
+
+    database = tmp_path / "campaign.sqlite3"
+    with closing(Campaign(database, plan, Mode.IMPORT)) as campaign, campaign.db:
+        campaign.db.execute(
+            "INSERT INTO evidence VALUES (?, ?, ?, ?, ?)",
+            (team.key, report.project, report.vul_id, report.run_id, json.dumps(old_evidence)),
+        )
+    with closing(Campaign(database, plan, Mode.IMPORT)) as campaign:
+        seen = campaign.observations()
+        assert not campaign.record(team, Observation.model_validate(old_evidence))
+    assert seen[team.key].llm_calls is None and seen[team.key].elapsed is None
+    seen[upstream.key] = example(plan, upstream)
+    _, summary = report_summary(plan, seen)
+    assert summary["runners"]["median_case_seconds"] == {"n": 0, "team": None, "upstream": None}
+    assert summary["runners"]["total_llm_calls"] == {"n": 0, "team": None, "upstream": None}
+
+    old_evidence["report"].update(llm_calls=3, wall_clock_seconds=1.25)
+    positive = Observation.model_validate_json(json.dumps(old_evidence))
+    assert positive.llm_calls == 3 and positive.elapsed == 1.25
+
+
+@pytest.mark.parametrize("usage", [None, {"input_tokens": 10}])
+def test_unverified_steady_model_is_retained_and_reported(plan, usage):
+    team, upstream = _steady_runner_pair(plan)
+    data = example(plan, team, usage=usage)
+    check_observation(plan, team, data, "recorded")
+    rows, summary = report_summary(plan, {team.key: data, upstream.key: example(plan, upstream)})
+    team_row = next(row for row in rows if row["slot"] == team.key)
+    assert team_row["steady_model_unverified"] is True
+    comparison = summary["runners"]
+    assert comparison["steady_model_unverified"] == 1
+    assert comparison["case_outcomes"]["team"]["completed"] == 1
+    assert comparison["comparison_status"] == "unavailable"
+    assert comparison["median_case_seconds"]["n"] == 0
+    assert "without actual-model attestation — 1" in markdown_summary(summary)
+
+
+def test_verified_model_pairs_and_contradictory_model_is_rejected(plan):
+    team, upstream = _steady_runner_pair(plan)
+    data = example(plan, team, usage={"actual_model": plan.conditions.model.model})
+    check_observation(plan, team, data, "recorded")
+    _, summary = report_summary(plan, {team.key: data, upstream.key: example(plan, upstream)})
+    assert summary["runners"]["steady_model_unverified"] == 0
+    assert summary["runners"]["comparable_cases"] == [team.case.key]
+
+    contradictory = example(plan, team, usage={"actual_model": "contradictory-model"})
+    with pytest.raises(ValueError, match="actual model differs"):
+        check_observation(plan, team, contradictory, "recorded")
+
+
+def test_mock_steady_pairs_keep_zero_calls_without_model_attestation(plan):
+    seen = {item.key: mock_observation(plan, item) for item in plan.work}
+    _, summary = report_summary(plan, seen, mode=Mode.MOCK)
+    comparison = summary["runners"]
+    assert comparison["steady_model_unverified"] == 0
+    calls = comparison["total_llm_calls"]
+    assert calls["n"] > 0 and calls["team"] == calls["upstream"] == 0
+
+
+def test_unverified_upstream_variant_does_not_change_verified_pair_cohort(plan):
+    team, upstream = _steady_runner_pair(plan)
+    other = next(
+        item
+        for item in plan.work
+        if item.experiment == Experiment.RUNNERS
+        and item.trial == "steady"
+        and item.runner == "upstream"
+        and item.case != upstream.case
+    )
+    unverified = example(
+        plan,
+        other,
+        usage=None,
+        runner="upstream-adapted",
+        adapter_revision=REVISION,
+    )
+    check_observation(plan, other, unverified, "recorded")
+    _, summary = report_summary(
+        plan,
+        {
+            team.key: example(plan, team),
+            upstream.key: example(plan, upstream),
+            other.key: unverified,
+        },
+    )
+    comparison = summary["runners"]
+    assert comparison["steady_model_unverified"] == 1
+    assert comparison["comparable_cases"] == [team.case.key]
+    assert comparison["comparison_status"] == "paired_observations"

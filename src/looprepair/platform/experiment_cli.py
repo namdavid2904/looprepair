@@ -179,6 +179,10 @@ def markdown_summary(summary: dict) -> str:
             "",
             "## Runner comparison (RQ4)",
             "",
+            f"Recorded steady-state observations without actual-model attestation — "
+            f"{comparison['steady_model_unverified']}. "
+            "These observations are excluded from pairing.",
+            "",
             "| Paired metric | Cases with data | Team | Upstream |",
             "| --- | ---: | ---: | ---: |",
         ]

@@ -46,23 +46,24 @@ def paired_measure(pairs: list[tuple[dict, dict]], field: str, aggregate) -> dic
 def compare_runners(rows: list[dict]) -> dict:
     steady = [row for row in rows if row["trial"] == "steady"]
     recovery = [row for row in rows if row["trial"] == "recovery"]
-    by_key = {(row["case_key"], row["arm"]): row for row in steady}
-    upstream_versions = {
-        (row["runner"], row["adapter_revision"])
+    eligible = [
+        row
         for row in steady
-        if row["arm"] == "upstream" and row["plausible"] is not None
+        if row["plausible"] is not None
+        and row["analysis_cache_hit"] is False
+        and row["resumed"] is False
+        and not row["steady_model_unverified"]
+    ]
+    by_key = {(row["case_key"], row["arm"]): row for row in eligible}
+    upstream_versions = {
+        (row["runner"], row["adapter_revision"]) for row in eligible if row["arm"] == "upstream"
     }
     pairs = []
-    for case in sorted({row["case_key"] for row in steady}):
-        team, upstream = by_key[case, "team"], by_key[case, "upstream"]
-        if len(upstream_versions) == 1 and all(
-            row["plausible"] is not None
-            and row["analysis_cache_hit"] is False
-            and row["resumed"] is False
-            and (row["actual_model"] is not None or row["origin"] == "mock")
-            for row in (team, upstream)
-        ):
-            pairs.append((team, upstream))
+    if len(upstream_versions) == 1:
+        for case in sorted({row["case_key"] for row in eligible}):
+            team, upstream = by_key.get((case, "team")), by_key.get((case, "upstream"))
+            if team is not None and upstream is not None:
+                pairs.append((team, upstream))
     recoveries = {}
     for arm in ("team", "upstream"):
         arm_rows = [row for row in recovery if row["arm"] == arm]
@@ -84,6 +85,7 @@ def compare_runners(rows: list[dict]) -> dict:
         "steady_cache_unverified": sum(
             row["report_run_id"] is not None and row["analysis_cache_hit"] is None for row in steady
         ),
+        "steady_model_unverified": sum(row["steady_model_unverified"] for row in steady),
         "case_outcomes": {
             arm: case_counts([row for row in steady if row["arm"] == arm])
             for arm in ("team", "upstream")
@@ -236,6 +238,14 @@ def summarize(
                 "report_run_id": report.run_id if report else None,
                 "analysis_cache_hit": report.analysis_cache_hit if report else None,
                 "resumed": report.resumed if report else None,
+                "steady_model_unverified": bool(
+                    item.experiment == Experiment.RUNNERS
+                    and item.trial == "steady"
+                    and data is not None
+                    and report is not None
+                    and data.origin == "recorded"
+                    and (usage is None or usage.actual_model is None)
+                ),
                 "origin": data.origin if data else None,
                 "runner": data.runner if data else None,
                 "adapter_revision": data.adapter_revision if data else None,

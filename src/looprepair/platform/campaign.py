@@ -25,6 +25,10 @@ _EVIDENCE_SCHEMA = """
 """
 
 
+def _observation_payload(observation: Observation) -> str:
+    return json.dumps(observation.model_dump(mode="json", exclude_unset=True), sort_keys=True)
+
+
 class Campaign:
     def __init__(self, database: Path, plan: Plan, mode: Mode) -> None:
         self.db = sqlite3.connect(database)
@@ -107,15 +111,15 @@ class Campaign:
         check_observation(
             self.plan, item, observation, "mock" if self.mode == Mode.MOCK else "recorded"
         )
-        payload = json.dumps(
-            observation.model_dump(mode="json", exclude_unset=True), sort_keys=True
-        )
+        payload = _observation_payload(observation)
         with self.snapshot():
             existing = self.db.execute(
                 "SELECT observation FROM evidence WHERE slot = ?", (item.key,)
             ).fetchone()
             if existing:
-                if existing[0] != payload:
+                if existing[0] != payload and (
+                    _observation_payload(Observation.model_validate_json(existing[0])) != payload
+                ):
                     raise ValueError("conflicting evidence for an existing run slot")
                 return False
             try:
