@@ -25,7 +25,5 @@ class LabAdapter(Protocol):
     def validate(self, scenario: Scenario, candidate: Candidate) -> ValidateResult:
         """Apply candidate and run the crash / PoV check."""
 
-    def analyze_for_guide(
-        self, scenario: Scenario, candidate: Candidate
-    ) -> GuideSignals:
+    def analyze_for_guide(self, scenario: Scenario, candidate: Candidate) -> GuideSignals:
         """Gather compact CWE / sink / taint signals used for ranking."""

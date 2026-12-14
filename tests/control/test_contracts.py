@@ -97,9 +97,7 @@ def test_lab_and_repair_protocols_are_structural() -> None:
         def validate(self, scenario: Scenario, candidate: Candidate) -> ValidateResult:
             return ValidateResult(outcome=ValidateOutcome.ACCEPT)
 
-        def analyze_for_guide(
-            self, scenario: Scenario, candidate: Candidate
-        ) -> GuideSignals:
+        def analyze_for_guide(self, scenario: Scenario, candidate: Candidate) -> GuideSignals:
             return GuideSignals(cwe="CWE-119", sink="memcpy")
 
     class FakeRepair:
@@ -137,9 +135,7 @@ def test_run_report_default_schema_version() -> None:
 
 
 def test_guide_signals_round_trip() -> None:
-    raw = GuideSignals(
-        cwe="CWE-119", sink="memcpy", taint_summary="src→sink"
-    ).model_dump_json()
+    raw = GuideSignals(cwe="CWE-119", sink="memcpy", taint_summary="src→sink").model_dump_json()
     loaded = GuideSignals.model_validate_json(raw)
     assert loaded.cwe == "CWE-119"
     assert loaded.sink == "memcpy"
@@ -178,14 +174,10 @@ def test_lab_adapter_stub_returns_guide_signals(tmp_path: Path) -> None:
         def analyze(self, scenario: Scenario) -> AnalyzeResult:
             return AnalyzeResult(ok=True)
 
-        def validate(
-            self, scenario: Scenario, candidate: Candidate
-        ) -> ValidateResult:
+        def validate(self, scenario: Scenario, candidate: Candidate) -> ValidateResult:
             return ValidateResult(outcome=ValidateOutcome.ACCEPT)
 
-        def analyze_for_guide(
-            self, scenario: Scenario, candidate: Candidate
-        ) -> GuideSignals:
+        def analyze_for_guide(self, scenario: Scenario, candidate: Candidate) -> GuideSignals:
             return GuideSignals(cwe="CWE-119")
 
     scenario = Scenario(
