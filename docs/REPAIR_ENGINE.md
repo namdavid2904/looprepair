@@ -35,7 +35,7 @@ The reference is LoopRepair at `d71a9387e2e793b9764c007edd17bdebfb8c3c81`. GitHu
 
 ### External evidence handoff
 
-PR #3 already imports recorded evidence. Keep any authorized upstream installation outside the team checkout and give the original evidence producer a unique per-case source run ID. Preserve a manifest alongside the source reports with the artifact SHA, immutable image reference, execution platform, benchmark revision, requested and effective settings, model identity, case timing scope, and result artifact references. The importer accepts `upstream-untouched` or `upstream-adapted`; record the adapter revision for an adapted run and keep the original reports available. Template values and model defaults are insufficient for RQ4 matching. The team adapter does not launch the external artifact. [PR #3 import guide](https://github.com/namdavid2904/looprepair/blob/db57b115643714fb5908380b03aca1ab033cd55a/docs/EXPERIMENTS.md#importing-existing-run-evidence)
+PR #3 already imports recorded evidence. Keep any authorized upstream installation outside the team checkout and give the original evidence producer a unique per-case source run ID. Preserve a manifest alongside the source reports with the artifact SHA, immutable image reference, execution platform, benchmark revision, requested and effective settings, model identity, case timing scope, and result artifact references. The importer accepts `upstream-untouched` or `upstream-adapted`; record the adapter revision for an adapted run and keep the original reports available. Template values and model defaults are insufficient for RQ4 matching. The team adapter does not launch the external artifact. [PR #3 import guide](https://github.com/namdavid2904/looprepair/blob/e565915b30db9e72676885a59e11d2d545d40464/docs/EXPERIMENTS.md#importing-existing-run-evidence)
 
 Use `fino2020/looprepair@sha256:487d54cd6d8f5dce2c897c7d4f2e7218a42f31d9acb98eec2c7ee52f113c6cef` in the evidence plan only when it matches the producer’s recorded image. The existing PR #3 plan uses a mutable tag as its planning default.
 
@@ -56,7 +56,7 @@ The tests use benign functions and simulated provider responses. Four compatibil
 ```bash
 repair_python="$PWD/.venv/bin/python"
 integration_dir="$(mktemp -d /tmp/looprepair-combined.XXXXXX)"
-git worktree add --detach "$integration_dir" db57b115643714fb5908380b03aca1ab033cd55a
+git worktree add --detach "$integration_dir" e565915b30db9e72676885a59e11d2d545d40464
 git diff 4f15064..feat/repair-engine -- src/looprepair/repair tests/repair |
   git -C "$integration_dir" apply
 git diff 4f15064..29346351b01879fe60b444f9b89bce2d525bddb8 -- src/looprepair/validation tests/validation |
@@ -145,7 +145,7 @@ The single-request reservation was $0.019205 within the authorized $0.25 suballo
 
 ## Experiment integration
 
-Master at `4f15064` provides PR #6’s v2 contracts and checkpoint store. The concrete runner is pending. Lab PR #2 at `e2b32e4` provides scripts and historical results. Ranking PR #7 at `3d20a89` provides a standalone function on `GuideSignals`; the concrete lab producer and runtime wiring are pending. Validation PR #4 at `2934635` supplies the run-scoped validation and artifact interfaces. PR #3 at `db57b11` supplies v2 evidence import and campaign reporting. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4) · [Experiment PR #3](https://github.com/namdavid2904/looprepair/pull/3)
+Master at `4f15064` provides PR #6’s v2 contracts and checkpoint store. The concrete runner is pending. Lab PR #2 at `e2b32e4` provides scripts and historical results. Ranking PR #7 at `3d20a89` provides a standalone function on `GuideSignals`; the concrete lab producer and runtime wiring are pending. Validation PR #4 at `2934635` supplies the run-scoped validation and artifact interfaces. PR #3 at `e565915` supplies v2 evidence import and campaign reporting. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4) · [Experiment PR #3](https://github.com/namdavid2904/looprepair/pull/3)
 
 | Experiment | Ready now | Dependency before genuine execution or interpretation |
 | --- | --- | --- |
