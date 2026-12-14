@@ -51,22 +51,23 @@ make lint test
 ruff format --check src/looprepair/repair tests/repair
 ```
 
-The tests use benign functions and simulated provider responses. Four compatibility tests require the independent experiment package. A fifth also uses the run-scoped artifact store from validation PR #4. To reproduce the combined checks, start from a committed repair-engine branch in this clone with the two referenced commits fetched. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4)
+Four compatibility tests require the independent experiment package. A fifth also uses the run-scoped artifact store from validation PR #4. The combined check on macOS collected the local process-driving validation tests. Their existing prerequisite guard skipped them because GNU `timeout` was absent. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4)
 
 ```bash
-repair_python="$PWD/.venv/bin/python"
 integration_dir="$(mktemp -d /tmp/looprepair-combined.XXXXXX)"
 git worktree add --detach "$integration_dir" e565915b30db9e72676885a59e11d2d545d40464
-git diff 4f15064..feat/repair-engine -- src/looprepair/repair tests/repair |
-  git -C "$integration_dir" apply
-git diff 4f15064..29346351b01879fe60b444f9b89bce2d525bddb8 -- src/looprepair/validation tests/validation |
-  git -C "$integration_dir" apply --whitespace=nowarn
-git diff 4f15064..3d20a89 -- src/looprepair/repair/ranking.py tests/repair/test_ranking.py |
-  git -C "$integration_dir" apply
+for ref in 29346351b01879fe60b444f9b89bce2d525bddb8 \
+           3d20a89fc7833964c33d8a0b670c61631259807b \
+           e2b32e4136814715cfbcf9201ce2832ee047728d feat/repair-engine
+do
+  git diff --binary "4f15064...$ref" | git -C "$integration_dir" apply --whitespace=nowarn
+done
 (
   cd "$integration_dir"
-  PYTHONPATH=src "$repair_python" -m pytest -q \
-    --ignore=tests/validation/test_validation_engine_local.py
+  python3.11 -m venv .venv
+  .venv/bin/python -m pip install -e '.[dev]'
+  .venv/bin/python -m pytest -ra
+  .venv/bin/ruff check src tests
 )
 ```
 
@@ -109,7 +110,7 @@ assert candidate.metadata["usage"]["requests"] == 0
 
 `generate` uses the analysis readiness bit and the approved-input resolver. `refine` accepts a candidate from the same run, case, source context, and requested configuration after compilation fails or validation remains unsuccessful. It sends the previous candidate and a short fixed outcome summary. Paths on `Scenario` and `AnalyzeResult`, raw validation diagnostics, and developer-fix artifacts remain with their respective components. Provide a source-relative `source_file` and `first_line` together. The engine raises `CONTEXT_UNAVAILABLE` before calling a provider if location is missing or incomplete. The built-in mock may use a wholly unlocated function. The source filename stays local in `Candidate.metadata["file"]`, and the returned range describes the original supplied function. It is independent of patch-hunk prediction.
 
-Use `generate(..., attempt=n)` for scheduled initial candidates or retries of candidate generation. Use `refine(..., attempt=n)` when refining the selected prior candidate at a later attempt. The positional protocol remains valid. The control plane owns the monotonically increasing candidate attempt, round membership, checkpointing, and stopping conditions. Provider retries stay within the same operation; a new candidate attempt uses a new operation ID.
+The shared `RepairAdapter` exposes keyword-only `attempt` on both methods. A positional `generate(scenario, analyze)` starts at attempt 1, and a positional `refine(scenario, analyze, candidate, validation)` defaults to the candidate’s attempt plus one. For candidate rounds and recovery, Nam passes the checkpointed attempt explicitly. When refining a selected earlier candidate, the explicit attempt must be greater than that candidate’s attempt. The control plane owns the monotonically increasing candidate attempt, round membership, checkpointing, and stopping conditions. Provider retries stay within the same operation. A new candidate attempt uses a new operation ID.
 
 For a settled paid reply that cannot be parsed, persist the failure category, attempt, operation ID, and usage from `RepairError` before advancing. Restart at the checkpointed next attempt if policy permits. Repeating a settled attempt is denied by the ledger. An ambiguous request stops progress until reconciliation. If the worker exits after the ledger settles and before the failure or candidate checkpoint is durable, reconcile with the ledger and the control-plane checkpoint before assigning another attempt. The engine has no unattended retry for malformed candidates.
 

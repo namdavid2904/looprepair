@@ -101,8 +101,10 @@ def test_lab_and_repair_protocols_are_structural() -> None:
             return GuideSignals(cwe="CWE-119", sink="memcpy")
 
     class FakeRepair:
-        def generate(self, scenario: Scenario, analyze: AnalyzeResult) -> Candidate:
-            return Candidate(patched_function="x", attempt=1)
+        def generate(
+            self, scenario: Scenario, analyze: AnalyzeResult, *, attempt: int = 1
+        ) -> Candidate:
+            return Candidate(patched_function="x", attempt=attempt)
 
         def refine(
             self,
@@ -111,14 +113,30 @@ def test_lab_and_repair_protocols_are_structural() -> None:
             prev_candidate: Candidate,
             prev_validate: ValidateResult,
             guide: GuideSignals,
+            *,
+            attempt: int | None = None,
         ) -> Candidate:
-            return Candidate(patched_function="y", attempt=2)
+            next_attempt = prev_candidate.attempt + 1 if attempt is None else attempt
+            return Candidate(patched_function="y", attempt=next_attempt)
 
     def uses_lab(lab: LabAdapter) -> None:
         assert lab is not None
 
     def uses_repair(repair: RepairAdapter) -> None:
-        assert repair is not None
+        scenario = Scenario(
+            project="fixture",
+            vul_id="arithmetic",
+            run_id="test-run",
+            bug_json=Path("fixture.json"),
+            work_dir=Path("fixture"),
+        )
+        analyze = AnalyzeResult(ok=True)
+        validation = ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL)
+        first = repair.generate(scenario, analyze)
+        assert first.attempt == 1
+        assert repair.generate(scenario, analyze, attempt=2).attempt == 2
+        assert repair.refine(scenario, analyze, first, validation).attempt == 2
+        assert repair.refine(scenario, analyze, first, validation, attempt=3).attempt == 3
 
     uses_lab(FakeLab())
     uses_repair(FakeRepair())

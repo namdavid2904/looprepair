@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass, field
+from inspect import Parameter, signature
 from pathlib import Path
 
 import pytest
@@ -361,7 +362,7 @@ def test_candidate_range_uses_physical_lines(scenario, provider):
 
 
 def test_refinement_can_follow_selected_earlier_candidate(scenario, provider):
-    engine = RepairEngine(EngineSettings(), provider, approved)
+    engine: RepairAdapter = RepairEngine(EngineSettings(), provider, approved)
     ready = AnalyzeResult(ok=True)
     initial = engine.generate(scenario, ready, attempt=1)
     other = engine.generate(scenario, ready, attempt=2)
@@ -374,3 +375,12 @@ def test_refinement_can_follow_selected_earlier_candidate(scenario, provider):
     )
     assert refined.attempt == 3
     assert len({candidate.metadata["operation_id"] for candidate in (initial, other, refined)}) == 3
+
+
+@pytest.mark.parametrize(("method", "default"), [("generate", 1), ("refine", None)])
+def test_repair_adapter_exposes_the_concrete_attempt_contract(method, default):
+    public = signature(getattr(RepairAdapter, method)).parameters["attempt"]
+    concrete = signature(getattr(RepairEngine, method)).parameters["attempt"]
+    assert public.kind == Parameter.KEYWORD_ONLY
+    assert public.default == default
+    assert public == concrete
