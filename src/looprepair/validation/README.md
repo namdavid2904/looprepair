@@ -1,7 +1,8 @@
 # Validation engine + artifacts (Aarya)
 
-`ValidationEngine.validate(scenario, candidate) -> ValidateResult` is the
-`validate` step of the `LabAdapter` protocol, built on the frozen contracts.
+`ValidationEngine.validate(scenario, candidate) -> ValidateResult` implements
+**only** `LabAdapter.validate`, on the frozen contracts. `rebuild`, `analyze` and
+`analyze_for_guide` stay with the lab (Batuhan).
 It applies one candidate in the Docker lab, rebuilds, runs the PoV, restores
 the source, and saves everything under `runs/<project>/<vul_id>/<run_id>/validation/`.
 `Scenario.run_id` is required (PR #6), so separate runs of one bug never mix.
@@ -9,17 +10,20 @@ the source, and saves everything under `runs/<project>/<vul_id>/<run_id>/validat
 Pass/fail rules are copied from upstream `test.py` / `scenario.py`, so
 "plausible" means the same thing as in the paper.
 
-## How a candidate is applied
+## Contract with the repair engine
 
 | Mode | Candidate fields | Used by |
 |---|---|---|
-| Function | `patched_function` replaces lines `start_line..end_line` (1-based, inclusive) of `metadata["file"]` | Repair engine (Gaurang) |
-| Diff | `metadata["diff"]` = unified-diff hunks for `metadata["file"]` | Replaying the paper's patches |
+| Function | `patched_function` replaces lines `start_line..end_line` of `metadata["file"]` | Repair engine (Gaurang) |
+| Diff | `metadata["diff"]` = unified-diff hunks for `metadata["file"]` (`start_line`/`end_line` ignored) | Replaying the paper's patches |
 
-`metadata["file"]` can be an absolute path in the container, a path relative
-to the bug's source directory, or just a file name (looked up; must be unique).
-`metadata["candidate_id"]` is optional (the repair engine sets one); it is cleaned to a single
-path segment. Without it the id is a 16-char hash of the candidate.
+- Line numbers are **1-based and inclusive**, counted by splitting on `\n` only
+  (form feeds `^L` do not start a new line).
+- `metadata["file"]`: a path relative to the bug's source directory, a bare file
+  name (looked up; must be unique), or an absolute path. After normalising it must
+  stay **inside the source directory**; `..` or outside paths are rejected as `compile_fail`.
+- `metadata["candidate_id"]`: optional (the repair engine sets one); cleaned to a single
+  path segment. Without it the id is a 16-char hash of the candidate.
 
 ## Outcomes
 
@@ -74,10 +78,21 @@ later attempt never overwrites the earlier record.
 
 ## Use from the orchestrator / lab adapter
 
+    from looprepair.contracts.models import Scenario
     from looprepair.validation import DockerRunner, ValidationEngine
+
     engine = ValidationEngine(DockerRunner(), runs_root="runs")
-    # after lab.rebuild(scenario):
-    engine.baseline(scenario)            # optional; validate() calls it on first use
-    result = engine.validate(scenario, candidate)
+    scenario = Scenario(project="libtiff", vul_id="CVE-2016-3186", run_id="run-1",
+                        bug_json=..., work_dir=...)
+
+    lab.rebuild(scenario)                # or: engine.prepare(scenario)
+    engine.mark_rebuilt(scenario)        # not needed after engine.prepare()
+    result = engine.validate(scenario, candidate)   # runs the baseline on first use
+
+The baseline PoV needs a clean, unpatched build. `validate()` restores the source
+but does not rebuild, so after any candidate the binary may still be patched: a
+new run must rebuild (and call `mark_rebuilt`/`prepare`) before its first
+`validate()`, otherwise it returns `error` instead of a wrong baseline. Each run's
+baseline is cached in its own `baseline.json`.
 
 Batuhan's `LabAdapter.validate` can simply return `engine.validate(scenario, candidate)`.

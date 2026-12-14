@@ -1,6 +1,6 @@
 import json
 
-from validation_fakes import ORIGINAL, SOURCE, FakeLab
+from validation_fakes import ORIGINAL, SOURCE, FakeLab, make_scenario
 
 from looprepair.contracts.models import Candidate, ValidateOutcome
 from looprepair.validation.engine import ValidationEngine
@@ -16,8 +16,11 @@ def cand(text=FIX, start=3, end=3, attempt=1, **meta):
     )
 
 
-def engine(tmp_path, lab):
-    return ValidationEngine(lab, runs_root=str(tmp_path))
+def engine(tmp_path, lab, rebuilt=True):
+    eng = ValidationEngine(lab, runs_root=str(tmp_path))
+    if rebuilt:
+        eng.mark_rebuilt(make_scenario())  # the lab rebuilt the unpatched bug
+    return eng
 
 
 def test_accept_writes_artifacts_and_restores(tmp_path, scenario):
@@ -159,6 +162,7 @@ def test_two_runs_of_the_same_bug_are_isolated(tmp_path, scenario):
     eng = engine(tmp_path, FakeLab())
     run2 = scenario.model_copy(update={"run_id": "run-2"})
     a = eng.validate(scenario, cand())
+    eng.mark_rebuilt(run2)  # a new run starts from a clean rebuild
     b = eng.validate(run2, cand())
     assert "/run-1/" in a.metadata["validation"] and "/run-2/" in b.metadata["validation"]
     base = tmp_path / "libtiff" / "CVE-2016-3186"
@@ -180,3 +184,58 @@ def test_build_and_pov_use_right_folder_env_and_timeouts(tmp_path, scenario):
     assert build["cwd"].endswith("/src") and "INJECT_CFLAGS" in build["env"]
     assert build["timeout"] == 900 and pov["timeout"] == 30
     assert pov["cwd"] == "/data/vulnloc/libtiff/CVE-2016-3186" and "ASAN_OPTIONS" in pov["env"]
+
+
+def test_baseline_needs_a_clean_build(tmp_path, scenario):
+    result = engine(tmp_path, FakeLab(), rebuilt=False).validate(scenario, cand())
+    assert result.outcome == ValidateOutcome.ERROR and "clean build" in result.message
+    assert (tmp_path / result.metadata["validation"]).exists()
+
+
+def test_new_run_after_a_candidate_must_rebuild_first(tmp_path, scenario):
+    eng = engine(tmp_path, FakeLab())
+    eng.validate(scenario, cand())  # binary now holds a patched build
+    run2 = scenario.model_copy(update={"run_id": "run-2"})
+    assert eng.validate(run2, cand()).outcome == ValidateOutcome.ERROR
+    eng.mark_rebuilt(run2)
+    assert eng.validate(run2, cand()).outcome == ValidateOutcome.ACCEPT
+
+
+def test_prepare_marks_clean_build(tmp_path, scenario):
+    eng = engine(tmp_path, FakeLab(), rebuilt=False)
+    assert eng.prepare(scenario).returncode == 0
+    assert eng.validate(scenario, cand()).outcome == ValidateOutcome.ACCEPT
+
+
+def test_line_numbers_ignore_form_feeds(tmp_path, scenario):
+    lab = FakeLab()
+    lab.files[SOURCE] = "a\n\x0c\nb\u2028c\nd\n"  # 4 lines when split on \\n only
+    eng = engine(tmp_path, lab)
+    eng.validate(scenario, cand("D FIXED\n", 4, 4))
+    vdir = eng.store.validation_dir("libtiff", "CVE-2016-3186", "run-1")
+    patch = next(vdir.glob("attempt_1/*/patch.diff"))
+    assert "-d\n+D FIXED" in patch.read_text()
+
+
+def test_paths_outside_the_source_directory_are_rejected(tmp_path, scenario):
+    eng = engine(tmp_path, FakeLab())
+    for bad in ("../../etc/passwd", "/etc/passwd", "tools/../../bug.json"):
+        result = eng.validate(scenario, cand(file=bad))
+        assert result.outcome == ValidateOutcome.COMPILE_FAIL, bad
+        assert "outside the source directory" in result.message
+    ok = eng.validate(scenario, cand(file=SOURCE))  # absolute but inside: fine
+    assert ok.outcome == ValidateOutcome.ACCEPT
+
+
+def test_restore_exception_is_caught_and_record_written(tmp_path, scenario):
+    class DiesOnRestore(FakeLab):
+        def run(self, command, **kw):
+            if "&& rm -f" in command:
+                raise OSError("container stopped")
+            return super().run(command, **kw)
+
+    result = engine(tmp_path, DiesOnRestore()).validate(scenario, cand())
+    assert result.metadata["restored"] is False
+    assert "RESTORE FAILED" in result.message and "container stopped" in result.message
+    record = json.loads((tmp_path / result.metadata["validation"]).read_text())
+    assert record["restored"] is False

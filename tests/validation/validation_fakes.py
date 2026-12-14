@@ -81,12 +81,16 @@ class FakeLab:
         return [c["command"] for c in self.calls]
 
 
-@pytest.fixture
-def scenario() -> Scenario:
+def make_scenario(run_id: str = "run-1") -> Scenario:
     return Scenario(
         project="libtiff",
         vul_id="CVE-2016-3186",
-        run_id="run-1",
+        run_id=run_id,
         bug_json=Path(f"{BUG_DIR}/bug.json"),
         work_dir=Path(BUG_DIR),
     )
+
+
+@pytest.fixture
+def scenario() -> Scenario:
+    return make_scenario()

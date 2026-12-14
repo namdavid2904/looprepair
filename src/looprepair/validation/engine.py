@@ -50,6 +50,10 @@ class CandidateError(ValueError):
     """The candidate cannot be applied as given (bad lines, missing file, ...)."""
 
 
+class BaselineNotReady(RuntimeError):
+    """baseline() was asked to run the PoV on a build that may still be patched."""
+
+
 class ValidationEngine:
     def __init__(
         self,
@@ -66,6 +70,8 @@ class ValidationEngine:
         self.test_timeout = test_timeout_seconds
         self.strict = strict_sanitizer
         self._bugs: dict[str, BugSpec] = {}
+        # bug.json paths whose binary is known to be a clean, unpatched build
+        self._clean_build: set[str] = set()
 
     # ------------------------------------------------------------------ bug info
     def bug(self, scenario: Scenario) -> BugSpec:
@@ -78,23 +84,40 @@ class ValidationEngine:
     def prepare(self, scenario: Scenario) -> CommandResult:
         """Clean full rebuild, as upstream does once before validating a bug."""
         bug = self.bug(scenario)
-        return self.runner.run(
+        result = self.runner.run(
             f"{bug.clean_command}; {bug.build_command}",
             cwd=bug.build_directory,
             env=bug.build_env(),
             timeout_seconds=self.build_timeout,
         )
+        if result.returncode == 0 and not result.timed_out:
+            self.mark_rebuilt(scenario)
+        return result
+
+    def mark_rebuilt(self, scenario: Scenario) -> None:
+        """Tell the engine the lab just rebuilt this bug from unpatched source.
+
+        Call it after LabAdapter.rebuild() when you do not use prepare().
+        """
+        self._clean_build.add(str(scenario.bug_json))
 
     def baseline(self, scenario: Scenario, *, refresh: bool = False) -> dict[str, Any]:
-        """Run the PoV on the unpatched build once per bug; it must FAIL.
+        """Run the PoV on the unpatched build once per run; it must FAIL.
 
-        Call this after the lab rebuild and before the first candidate. The
-        result is cached in baseline.json so resumed runs reuse it.
+        Needs a clean build first (prepare() or mark_rebuilt()): validate()
+        restores the source but does not rebuild, so after a candidate the
+        binary may still be patched. The result is cached per run in
+        runs/<p>/<v>/<run_id>/validation/baseline.json, so resumed runs reuse it.
         """
         path = self.store.baseline_path(scenario.project, scenario.vul_id, scenario.run_id)
         cached = None if refresh else self.store.read_json(path)
         if cached is not None:
             return cached
+        if str(scenario.bug_json) not in self._clean_build:
+            raise BaselineNotReady(
+                "no clean build for this bug: call prepare(), or mark_rebuilt() after "
+                "lab.rebuild(), before the first baseline/validate of a run"
+            )
         test = self._crash_test(self.bug(scenario), name="baseline")
         record = {
             "crash_confirmed": not test.passed,
@@ -136,12 +159,19 @@ class ValidationEngine:
         finally:
             if meta["applied"]:
                 target, backup = state["target"], state["backup"]
-                restore = self.runner.run(
-                    f"cp {shlex.quote(backup)} {shlex.quote(target)} && rm -f {shlex.quote(backup)}"
-                )
-                meta["restored"] = restore.returncode == 0
+                try:
+                    restore = self.runner.run(
+                        f"cp {shlex.quote(backup)} {shlex.quote(target)}"
+                        f" && rm -f {shlex.quote(backup)}"
+                    )
+                    meta["restored"] = restore.returncode == 0
+                except Exception as exc:  # container died mid-run: still write the record
+                    meta["restored"] = False
+                    state["restore_error"] = f"{type(exc).__name__}: {exc}"
         if not meta["restored"]:
             message += " | RESTORE FAILED: source tree is dirty, restore /data from /data_bak"
+            if state.get("restore_error"):
+                message += f" ({state['restore_error']})"
 
         for key, text in state["logs"].items():
             meta[key] = self.store.write_text(cand_dir / f"{key[:-4]}.log", text)
@@ -170,8 +200,8 @@ class ValidationEngine:
         rel = posixpath.relpath(target, bug.source_directory)
         diff = "".join(
             difflib.unified_diff(
-                original.splitlines(keepends=True),
-                patched.splitlines(keepends=True),
+                _lines(original),
+                _lines(patched),
                 fromfile=f"a/{rel}",
                 tofile=f"b/{rel}",
             )
@@ -186,6 +216,7 @@ class ValidationEngine:
         self._ok(self.runner.run(f"cp {shlex.quote(target)} {shlex.quote(backup)}"), "backup")
         state.update(target=target, backup=backup)
         meta["applied"] = True  # from here on `finally` restores the original
+        self._clean_build.discard(str(scenario.bug_json))  # the next build is a patched one
         self._ok(self.runner.run(f"cat > {shlex.quote(target)}", stdin=patched), "write")
 
         # 2. incremental rebuild
@@ -221,7 +252,7 @@ class ValidationEngine:
         if diff:
             return self._apply_diff(original, diff, target)
         start, end = candidate.start_line, candidate.end_line
-        lines = original.splitlines(keepends=True)
+        lines = _lines(original)
         if start is None or end is None or not 1 <= start <= end <= len(lines):
             raise CandidateError(f"bad line range {start}..{end} for a {len(lines)}-line file")
         body = candidate.patched_function
@@ -244,21 +275,23 @@ class ValidationEngine:
         return self._read(work)
 
     def _resolve(self, bug: BugSpec, file: str | None) -> str:
+        """Container path of the file to patch; must stay inside the source directory."""
         if not file:
             raise CandidateError("candidate.metadata['file'] is required")
+        source = posixpath.normpath(bug.source_directory)
         if posixpath.isabs(file):
-            return file
-        if "/" in file:
-            return posixpath.join(bug.source_directory, file)
-        found = self.runner.run(
-            f"find {shlex.quote(bug.source_directory)} -type f -name {shlex.quote(file)}"
-        )
-        matches = [line for line in found.stdout.splitlines() if line.strip()]
-        if len(matches) != 1:
-            raise CandidateError(
-                f"expected one {file} under {bug.source_directory}, found {len(matches)}"
-            )
-        return matches[0]
+            target = posixpath.normpath(file)
+        elif "/" in file:
+            target = posixpath.normpath(posixpath.join(source, file))
+        else:
+            found = self.runner.run(f"find {shlex.quote(source)} -type f -name {shlex.quote(file)}")
+            matches = [line for line in found.stdout.split("\n") if line.strip()]
+            if len(matches) != 1:
+                raise CandidateError(f"expected one {file} under {source}, found {len(matches)}")
+            target = posixpath.normpath(matches[0])
+        if not target.startswith(source + "/"):
+            raise CandidateError(f"{file} is outside the source directory {source}")
+        return target
 
     def _crash_test_with_output(self, bug: BugSpec) -> tuple[CrashTestOutcome, CommandResult]:
         pov = self.runner.run(
@@ -314,6 +347,16 @@ def _candidate_id(candidate: Candidate) -> str:
         sort_keys=True,
     )
     return hashlib.sha256(content.encode()).hexdigest()[:16]
+
+
+def _lines(text: str) -> list[str]:
+    """Split on \\n only. str.splitlines() also splits on \\f and \\u2028, which
+    would shift line numbers in C files that use form feeds (^L)."""
+    parts = text.split("\n")
+    lines = [part + "\n" for part in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
 
 
 def _log(command: str, res: CommandResult) -> str:
