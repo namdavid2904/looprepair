@@ -43,6 +43,18 @@ _PUBLIC_ERROR_CODES = {
     "invalid_request_error",
     "insufficient_permissions",
 }
+# These specific errors reject the request before model admission. A bare status
+# or an unknown error code does not establish this.
+_PRE_ADMISSION_REJECTIONS = {
+    (400, "model_not_found"),
+    (401, "invalid_api_key"),
+    (403, "insufficient_permissions"),
+    (403, "model_not_found"),
+    (404, "model_not_found"),
+    (429, "billing_hard_limit_reached"),
+    (429, "insufficient_quota"),
+    (429, "rate_limit_exceeded"),
+}
 
 
 class OpenAISettings(Record):
@@ -149,7 +161,7 @@ class OpenAIProvider(Generic[ReservationT]):
         except (OSError, http.client.HTTPException):
             raise RepairError(Failure.UNCONFIRMED) from None
         if status != 200:
-            raise _http_failure(status, raw)
+            raise _http_failure(status, _read_json(raw))
         document = _read_json(raw)
         if document.get("object") != "model" or not isinstance(document.get("id"), str):
             raise RepairError(Failure.UNCONFIRMED, http_status=status)
@@ -179,7 +191,8 @@ class OpenAIProvider(Generic[ReservationT]):
                 raise RepairError(Failure.UNCONFIRMED, usage) from None
             if status == 200:
                 return self._result(raw, caps, usage)
-            failure = _http_failure(status, raw, usage)
+            document = _read_json(raw)
+            failure = _http_failure(status, document, usage)
             if failure.category == Failure.UNCONFIRMED:
                 raise failure
             retry = (
@@ -187,7 +200,12 @@ class OpenAIProvider(Generic[ReservationT]):
                 and failure.provider_code == "rate_limit_exceeded"
                 and caps.attempt <= self.settings.max_retries
             )
-            usage = self._settle(caps, usage, close_operation=not retry)
+            tokens = None
+            if "usage" in document:
+                tokens = self._reported_tokens(document, caps, usage)
+            elif (status, failure.provider_code) in _PRE_ADMISSION_REJECTIONS:
+                tokens = (0, 0)
+            usage = self._settle(caps, usage, close_operation=not retry, tokens=tokens)
             if not retry:
                 raise RepairError(
                     failure.category,
@@ -230,6 +248,13 @@ class OpenAIProvider(Generic[ReservationT]):
         close_operation: bool,
         tokens: tuple[int, int] | None = None,
     ) -> ProviderUsage:
+        if tokens is not None:
+            usage = usage.model_copy(
+                update={
+                    "input_tokens": (usage.input_tokens or 0) + tokens[0],
+                    "output_tokens": (usage.output_tokens or 0) + tokens[1],
+                }
+            )
         try:
             cost = caps.reserved_microdollars
             if tokens is not None:
@@ -260,26 +285,13 @@ class OpenAIProvider(Generic[ReservationT]):
             raise RepairError(Failure.MODEL_MISMATCH, usage)
         if model != self.settings.model or document.get("service_tier") not in (None, "default"):
             raise RepairError(Failure.UNCONFIRMED, usage)
-        counts = document.get("usage")
-        if not isinstance(counts, dict):
-            raise RepairError(Failure.UNCONFIRMED, usage)
-        input_tokens, output_tokens = counts.get("prompt_tokens"), counts.get("completion_tokens")
-        if (
-            type(input_tokens) is not int
-            or type(output_tokens) is not int
-            or not 0 <= input_tokens <= caps.max_input_tokens
-            or not 0 <= output_tokens <= caps.max_output_tokens
-        ):
-            raise RepairError(Failure.UNCONFIRMED, usage)
-        usage = usage.model_copy(
-            update={
-                "actual_model": model,
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-            }
-        )
+        tokens = self._reported_tokens(document, caps, usage)
+        usage = usage.model_copy(update={"actual_model": model})
         usage = self._settle(
-            caps, usage, close_operation=True, tokens=(input_tokens, output_tokens)
+            caps,
+            usage,
+            close_operation=True,
+            tokens=tokens,
         )
         choices = document.get("choices")
         choice = choices[0] if isinstance(choices, list) and len(choices) == 1 else None
@@ -294,6 +306,26 @@ class OpenAIProvider(Generic[ReservationT]):
         if not isinstance(text, str) or not text.strip() or self._api_key in text:
             raise RepairError(Failure.UNUSABLE_RESPONSE, usage)
         return Completion(text=text, usage=usage)
+
+    def _reported_tokens(
+        self, document: dict, caps: ReservationT, usage: ProviderUsage
+    ) -> tuple[int, int]:
+        if document.get("model") not in (None, self.settings.model):
+            raise RepairError(Failure.MODEL_MISMATCH, usage)
+        if document.get("service_tier") not in (None, "default"):
+            raise RepairError(Failure.UNCONFIRMED, usage)
+        counts = document.get("usage")
+        if not isinstance(counts, dict):
+            raise RepairError(Failure.UNCONFIRMED, usage)
+        input_tokens, output_tokens = counts.get("prompt_tokens"), counts.get("completion_tokens")
+        if (
+            type(input_tokens) is not int
+            or type(output_tokens) is not int
+            or not 0 <= input_tokens <= caps.max_input_tokens
+            or not 0 <= output_tokens <= caps.max_output_tokens
+        ):
+            raise RepairError(Failure.UNCONFIRMED, usage)
+        return input_tokens, output_tokens
 
     def _payload(self, request: CompletionRequest) -> dict:
         payload = {
@@ -354,10 +386,10 @@ def _read_json(raw: bytes) -> dict:
 
 def _http_failure(
     status: int,
-    raw: bytes,
+    document: dict,
     usage: ProviderUsage | None = None,
 ) -> RepairError:
-    error = _read_json(raw).get("error")
+    error = document.get("error")
     code = error.get("code") if isinstance(error, dict) else None
     public_code = code if isinstance(code, str) and code in _PUBLIC_ERROR_CODES else None
     category = _HTTP_FAILURES.get(status, Failure.UNCONFIRMED)

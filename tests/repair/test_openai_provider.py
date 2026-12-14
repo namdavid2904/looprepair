@@ -308,7 +308,7 @@ def test_retry_requires_another_reservation(provider, accounting, completion_req
     reply = provider.complete(completion_request)
     assert [settled[1] for settled in accounting.settlements] == [False, True]
     assert reply.usage.requests == 2 and reply.usage.retries == 1
-    assert reply.usage.estimated_cost_microdollars == 20_016
+    assert reply.usage.estimated_cost_microdollars == 16
 
 
 def test_rate_limit_retries_are_bounded(provider, accounting, completion_request, monkeypatch):
@@ -332,7 +332,7 @@ def test_rate_limit_retries_are_bounded(provider, accounting, completion_request
         (429, {"error": {"code": "insufficient_quota"}}, Failure.RATE_LIMIT),
     ],
 )
-def test_terminal_rejections_are_charged_and_redacted(
+def test_terminal_rejections_are_settled_and_redacted(
     provider,
     accounting,
     completion_request,
@@ -350,8 +350,10 @@ def test_terminal_rejections_are_charged_and_redacted(
         assert error.value.provider_code == "insufficient_quota"
     assert error.value.usage.requests == 1
     assert error.value.usage.actual_model is None
-    assert error.value.usage.estimated_cost_microdollars == 20_000
-    assert accounting.settlements[0][1:] == (True, MODEL_SNAPSHOT, None)
+    cost = 0 if status == 429 else 20_000
+    tokens = (0, 0) if status == 429 else None
+    assert error.value.usage.estimated_cost_microdollars == cost
+    assert accounting.settlements[0][1:] == (True, MODEL_SNAPSHOT, tokens)
     assert _TEST_CREDENTIAL not in str(error.value)
 
 
@@ -419,3 +421,48 @@ def test_truncated_response_is_charged_once(provider, accounting, completion_req
     assert error.value.category == Failure.UNUSABLE_RESPONSE
     assert error.value.usage.output_tokens == 4
     assert accounting.settlements[0][1:] == (True, MODEL_SNAPSHOT, (12, 4))
+
+
+def test_reported_rejection_usage_overrides_pre_admission_estimate(
+    provider,
+    accounting,
+    completion_request,
+    monkeypatch,
+):
+    replies = iter(
+        [
+            (
+                429,
+                b'{"error":{"code":"rate_limit_exceeded"},'
+                b'"usage":{"prompt_tokens":10,"completion_tokens":2}}',
+            ),
+            (200, _reply()),
+        ]
+    )
+    monkeypatch.setattr(provider, "_post", lambda *_: next(replies))
+    reply = provider.complete(completion_request)
+    assert (reply.usage.input_tokens, reply.usage.output_tokens) == (22, 6)
+    assert reply.usage.estimated_cost_microdollars == 28
+    assert [line[3] for line in accounting.settlements] == [(10, 2), (12, 4)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"error":{"code":"invalid_api_key"},"usage":{"prompt_tokens":-1,"completion_tokens":0}}',
+        b'{"error":{"code":"invalid_api_key"},"usage":null}',
+    ],
+)
+def test_invalid_rejection_usage_holds_reservation(
+    provider,
+    accounting,
+    completion_request,
+    monkeypatch,
+    body,
+):
+    monkeypatch.setattr(provider, "_post", lambda *_: (401, body))
+    with pytest.raises(RepairError) as error:
+        provider.complete(completion_request)
+    assert error.value.category == Failure.UNCONFIRMED
+    assert error.value.usage.reserved_unresolved_microdollars == 20_000
+    assert not accounting.settlements

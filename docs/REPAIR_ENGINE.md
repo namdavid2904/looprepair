@@ -35,7 +35,7 @@ The reference is LoopRepair at `d71a9387e2e793b9764c007edd17bdebfb8c3c81`. GitHu
 
 ### External evidence handoff
 
-PR #3 already imports recorded evidence. Keep any authorized upstream installation outside the team checkout and give the original evidence producer a unique per-case source run ID. Preserve a manifest alongside the source reports with the artifact SHA, immutable image reference, execution platform, benchmark revision, requested and effective settings, model identity, case timing scope, and result artifact references. The importer accepts `upstream-untouched` or `upstream-adapted`; record the adapter revision for an adapted run and keep the original reports available. Template values and model defaults are insufficient for RQ4 matching. The team adapter does not launch the external artifact. [PR #3 import guide](https://github.com/namdavid2904/looprepair/blob/2f974d101d00777b41a44d64794f40f0f42edbc3/docs/EXPERIMENTS.md#importing-existing-run-evidence)
+PR #3 already imports recorded evidence. Keep any authorized upstream installation outside the team checkout and give the original evidence producer a unique per-case source run ID. Preserve a manifest alongside the source reports with the artifact SHA, immutable image reference, execution platform, benchmark revision, requested and effective settings, model identity, case timing scope, and result artifact references. The importer accepts `upstream-untouched` or `upstream-adapted`; record the adapter revision for an adapted run and keep the original reports available. Template values and model defaults are insufficient for RQ4 matching. The team adapter does not launch the external artifact. [PR #3 import guide](https://github.com/namdavid2904/looprepair/blob/db57b115643714fb5908380b03aca1ab033cd55a/docs/EXPERIMENTS.md#importing-existing-run-evidence)
 
 Use `fino2020/looprepair@sha256:487d54cd6d8f5dce2c897c7d4f2e7218a42f31d9acb98eec2c7ee52f113c6cef` in the evidence plan only when it matches the producer’s recorded image. The existing PR #3 plan uses a mutable tag as its planning default.
 
@@ -51,26 +51,28 @@ make lint test
 ruff format --check src/looprepair/repair tests/repair
 ```
 
-The tests use benign functions and simulated provider responses. Three compatibility tests require the independent experiment package. A fourth also uses the artifact store from validation PR #4. To reproduce the combined checks, start from a committed repair-engine branch in this clone with the two referenced commits fetched. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4)
+The tests use benign functions and simulated provider responses. Four compatibility tests require the independent experiment package. A fifth also uses the run-scoped artifact store from validation PR #4. To reproduce the combined checks, start from a committed repair-engine branch in this clone with the two referenced commits fetched. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4)
 
 ```bash
 repair_python="$PWD/.venv/bin/python"
 integration_dir="$(mktemp -d /tmp/looprepair-combined.XXXXXX)"
-git worktree add --detach "$integration_dir" 2f974d101d00777b41a44d64794f40f0f42edbc3
-git diff 00a78c318b3e739560ba977bb438825ca4f6d2c9..feat/repair-engine -- src/looprepair/repair tests/repair |
+git worktree add --detach "$integration_dir" db57b115643714fb5908380b03aca1ab033cd55a
+git diff 4f15064..feat/repair-engine -- src/looprepair/repair tests/repair |
   git -C "$integration_dir" apply
-git diff 00a78c318b3e739560ba977bb438825ca4f6d2c9..3a8b52e909d574fa2baf240246cef3bff6e0d9f4 -- src/looprepair/validation tests/validation |
+git diff 4f15064..29346351b01879fe60b444f9b89bce2d525bddb8 -- src/looprepair/validation tests/validation |
   git -C "$integration_dir" apply --whitespace=nowarn
+git diff 4f15064..3d20a89 -- src/looprepair/repair/ranking.py tests/repair/test_ranking.py |
+  git -C "$integration_dir" apply
 (
   cd "$integration_dir"
   PYTHONPATH=src "$repair_python" -m pytest -q \
-    tests/control tests/platform tests/repair tests/validation/test_summarize.py
+    --ignore=tests/validation/test_validation_engine_local.py
 )
 ```
 
 ## Handoff for Nam
 
-Instantiate `RepairEngine(settings, provider, approved_input)`. Use a stable `EngineSettings.run_id` per campaign, arm, runner, and trial namespace. Candidates preserve it as `repair_run_id`. The engine hashes this ID with the case identity and attempt to obtain a stable operation ID. The orchestrator supplies a separate `Observation.source_run_id` unique to each source case-run. Use the same repair namespace after resumption, and create a new namespace for deliberately separate trials. Persist the candidate before advancing to validation. If a paid response closed the operation before the candidate checkpoint was written, accounting refuses another call for that operation. Surface the checkpoint gap for reconciliation.
+Instantiate `RepairEngine(settings, provider, approved_input)`. Use `Scenario.run_id` as the authoritative repair-run identity. Its scope is `(project, vul_id, run_id)`, and the operation hash includes that scope and the candidate attempt. Keep all three components fixed across a restart. A candidate carries `scenario_run_id`, `operation_id`, and `candidate_id`. Persist candidate and report checkpoints under that same run scope, and set `Observation.source_run_id = RunReport.run_id`. The report’s `experiment_id` identifies the enclosing campaign.
 
 ```python
 from pathlib import Path
@@ -90,13 +92,14 @@ provider = MockProvider(
     '{"patched_function":"int total(int a, int b) { return a + b; }"}'
 )
 adapter: RepairAdapter = RepairEngine(
-    EngineSettings(run_id="example-smoke", max_attempts=3),
+    EngineSettings(max_attempts=3),
     provider,
     lambda project, case_id: inputs.get((project, case_id)),
 )
 case = Scenario(
     project="example",
     vul_id="sum-regression",
+    run_id="example-smoke",
     bug_json=Path("example.json"),
     work_dir=Path("runs/example"),
 )
@@ -104,7 +107,11 @@ candidate = adapter.generate(case, AnalyzeResult(ok=True))
 assert candidate.metadata["usage"]["requests"] == 0
 ```
 
-`generate` uses the analysis readiness bit and the approved-input resolver. `refine` accepts a candidate from the same run, case, source context, and requested configuration after compilation fails or validation remains unsuccessful. It sends the previous candidate and a short fixed outcome summary. Paths on `Scenario` and `AnalyzeResult`, raw validation diagnostics, and developer-fix artifacts remain with their respective components. Provide a source-relative `source_file` and `first_line` for validation. The source filename stays local in `Candidate.metadata["file"]`, and the returned range describes the original supplied function. It is independent of patch-hunk prediction.
+`generate` uses the analysis readiness bit and the approved-input resolver. `refine` accepts a candidate from the same run, case, source context, and requested configuration after compilation fails or validation remains unsuccessful. It sends the previous candidate and a short fixed outcome summary. Paths on `Scenario` and `AnalyzeResult`, raw validation diagnostics, and developer-fix artifacts remain with their respective components. Provide a source-relative `source_file` and `first_line` together. The engine raises `CONTEXT_UNAVAILABLE` before calling a provider if location is missing or incomplete. The built-in mock may use a wholly unlocated function. The source filename stays local in `Candidate.metadata["file"]`, and the returned range describes the original supplied function. It is independent of patch-hunk prediction.
+
+Use `generate(..., attempt=n)` for scheduled initial candidates or retries of candidate generation. Use `refine(..., attempt=n)` when refining the selected prior candidate at a later attempt. The positional protocol remains valid. The control plane owns the monotonically increasing candidate attempt, round membership, checkpointing, and stopping conditions. Provider retries stay within the same operation; a new candidate attempt uses a new operation ID.
+
+For a settled paid reply that cannot be parsed, persist the failure category, attempt, operation ID, and usage from `RepairError` before advancing. Restart at the checkpointed next attempt if policy permits. Repeating a settled attempt is denied by the ledger. An ambiguous request stops progress until reconciliation. If the worker exits after the ledger settles and before the failure or candidate checkpoint is durable, reconcile with the ledger and the control-plane checkpoint before assigning another attempt. The engine has no unattended retry for malformed candidates.
 
 Handle `RepairError.category.name` as a stable failure category. If `usage` is present, record its attempted requests and retries even when candidate parsing fails. Sum known tokens as known coverage, preserve missing fields, and track unresolved reservations separately from settled cost estimates. `request_timeout_seconds` is the HTTPS socket timeout. The case deadline, elapsed monotonic time, work scheduling, and checkpoint state belong to the orchestrator.
 
@@ -126,7 +133,7 @@ ledger = Budget(shared_ledger_path, campaign_model, rates, phase_limit_microdoll
 provider = OpenAIProvider(settings, ledger)
 ```
 
-Each request requires a reservation against the complete context-window bound plus the configured maximum output. Every confirmed rate-limit retry gets a separate reservation. Quota, credential, and model errors close the logical operation. Definitively rejected requests without usage retain a conservative estimate. An ambiguous response, timeout or model mismatch holds the reservation and prevents further funded requests through that ledger until reconciliation. The provider never bypasses reservations for automatic HTTP or SDK retries. Use one ledger for the funded phase and reconcile held requests before attempting new ones. Usage and price estimates remain subject to provider billing.
+Each request requires a reservation against the complete context-window bound plus the configured maximum output. Every confirmed rate-limit retry gets a separate reservation. Quota, credential, and model errors close the logical operation. Settle known rejected requests using validated provider token usage if present. Exact status/code pairs that establish pre-admission rejection settle at zero when usage is absent. An otherwise confirmed rejection without usage keeps the conservative reservation estimate. Invalid usage data or unknown outcomes stay pending. An ambiguous response, timeout or model mismatch holds the reservation and prevents further funded requests through that ledger until reconciliation. The provider never bypasses reservations for automatic HTTP or SDK retries. Use one ledger for the funded phase and reconcile held requests before attempting new ones. Usage and price estimates remain subject to provider billing.
 
 The repair branch declares the accounting protocol structurally. Tests use PR #3’s real ledger with simulated HTTP responses to verify retries, deduplication, and unresolved charges.
 
@@ -138,7 +145,7 @@ The single-request reservation was $0.019205 within the authorized $0.25 suballo
 
 ## Experiment integration
 
-The fetched control-plane branch at `909a540` provides protocols and CI. The concrete runner is pending. Batuhan’s lab branch at `e2b32e4` provides setup scripts and historical result files. Validation PR #4 at `3a8b52e` supplies concrete validation and artifact interfaces. PR #3 at `2f974d1` supplies the plans, report importer, metrics, and review queue. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4) · [Experiment PR #3](https://github.com/namdavid2904/looprepair/pull/3)
+Master at `4f15064` provides PR #6’s v2 contracts and checkpoint store. The concrete runner is pending. Lab PR #2 at `e2b32e4` provides scripts and historical results. Ranking PR #7 at `3d20a89` provides a standalone function on `GuideSignals`; the concrete lab producer and runtime wiring are pending. Validation PR #4 at `2934635` supplies the run-scoped validation and artifact interfaces. PR #3 at `db57b11` supplies v2 evidence import and campaign reporting. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4) · [Experiment PR #3](https://github.com/namdavid2904/looprepair/pull/3)
 
 | Experiment | Ready now | Dependency before genuine execution or interpretation |
 | --- | --- | --- |

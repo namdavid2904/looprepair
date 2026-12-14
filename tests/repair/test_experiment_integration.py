@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from contextlib import closing
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from looprepair.contracts.models import AnalyzeResult, RunReport, Scenario, ValidateOutcome
+from looprepair.control.artifacts import ArtifactStore
 from looprepair.repair import (
     EngineSettings,
     Failure,
@@ -115,7 +117,7 @@ def test_shared_ledger_holds_unconfirmed_reservation_across_clients(shared_budge
 
 def test_candidate_usage_and_ablation_attestations_match_experiment_schema(combined, tmp_path):
     _, experiments, observations = combined
-    settings = EngineSettings(run_id="benign-combined-fixture")
+    settings = EngineSettings()
     provider = MockProvider('{"patched_function":"int sum(int a, int b) { return a + b; }"}')
     adapter = RepairEngine(
         settings,
@@ -127,6 +129,7 @@ def test_candidate_usage_and_ablation_attestations_match_experiment_schema(combi
     )
     scenario = Scenario(
         project="toy",
+        run_id="repair-fixture",
         vul_id="arithmetic-regression",
         bug_json=tmp_path / "toy.json",
         work_dir=tmp_path / "toy",
@@ -155,9 +158,10 @@ def test_candidate_usage_and_ablation_attestations_match_experiment_schema(combi
 
 def test_validation_artifact_store_uses_candidate_evidence_contract(combined, tmp_path):
     artifact_module = pytest.importorskip("looprepair.validation.artifacts")
+    campaign_module = pytest.importorskip("looprepair.platform.campaign")
     _, experiments, observations = combined
     adapter = RepairEngine(
-        EngineSettings(run_id="artifact-fixture"),
+        EngineSettings(),
         MockProvider('{"patched_function":"int sum(int a, int b) { return a + b; }"}'),
         lambda *_: RepairInput(
             source="int sum(int a, int b) { return a - b; }",
@@ -168,6 +172,7 @@ def test_validation_artifact_store_uses_candidate_evidence_contract(combined, tm
     )
     scenario = Scenario(
         project="toy",
+        run_id="repair-fixture",
         vul_id="addition",
         bug_json=tmp_path / "unused.json",
         work_dir=tmp_path,
@@ -177,8 +182,25 @@ def test_validation_artifact_store_uses_candidate_evidence_contract(combined, tm
     assert candidate.metadata["file"] == "src/sum.c"
     assert (candidate.start_line, candidate.end_line) == (4, 4)
 
-    store = artifact_module.ArtifactStore(tmp_path / "runs")
-    directory = store.candidate_dir(scenario.project, scenario.vul_id, candidate_id)
+    store = artifact_module.ValidationArtifacts(tmp_path / "runs")
+    checkpoints = ArtifactStore(store.root)
+    checkpoints.save_candidate(scenario.project, scenario.vul_id, scenario.run_id, candidate)
+    assert (
+        checkpoints.load_candidate(
+            scenario.project,
+            scenario.vul_id,
+            scenario.run_id,
+            candidate.attempt,
+        )
+        == candidate
+    )
+    directory = store.candidate_dir(
+        scenario.project,
+        scenario.vul_id,
+        scenario.run_id,
+        candidate.attempt,
+        candidate_id,
+    )
     patch_path = directory / "patch.diff"
     patch = store.write_text(patch_path, candidate.patched_function + "\n")
     validation_path = directory / "validation.json"
@@ -192,7 +214,7 @@ def test_validation_artifact_store_uses_candidate_evidence_contract(combined, tm
     store.write_json(validation_path, fields)
     evidence = observations.CandidateEvidence.model_validate(store.read_json(validation_path))
     assert evidence.candidate_id == candidate_id
-    assert evidence.patch == f"toy/addition/candidates/{candidate_id}/patch.diff"
+    assert evidence.patch == patch_path.relative_to(store.root).as_posix()
 
     plan = experiments.load_plan(
         Path("experiments/phase1.toml"),
@@ -203,24 +225,27 @@ def test_validation_artifact_store_uses_candidate_evidence_contract(combined, tm
     assert request_model.model == candidate.metadata["usage"]["requested_model"]
     # Simulate only attestations from the hypothetical validation and ranking producers.
     item = experiments.WorkItem(
-        experiment=experiments.Experiment.PLAUSIBLE,
+        experiment=experiments.Experiment.ABLATION,
         case=experiments.Case(project=scenario.project, case_id=scenario.vul_id),
         runner="team",
-        arm="full",
-        features=experiments.Features(
-            location_prediction=False,
-            trace_ranking=False,
-        ),
+        arm="without-both",
+        features=experiments.VARIANTS["without-both"],
     )
+    plan = plan.model_copy(update={"work": (item,)})
     observation = observations.Observation(
         slot=item.key,
-        source_run_id=candidate.metadata["operation_id"],
+        source_run_id=scenario.run_id,
         origin="mock",
         git_commit=plan.git_commit,
         runner="team",
         conditions=plan.conditions,
         effective_features=item.features,
         report=RunReport(
+            schema_version="2",
+            run_id=scenario.run_id,
+            experiment_id=plan.run_id,
+            model_name=request_model.model,
+            analysis_cache_hit=False,
             project=scenario.project,
             vul_id=scenario.vul_id,
             attempts=candidate.attempt,
@@ -240,7 +265,74 @@ def test_validation_artifact_store_uses_candidate_evidence_contract(combined, tm
         ),
     )
     observations.check_observation(plan, item, observation, "mock")
+    with closing(
+        campaign_module.Campaign(tmp_path / "campaign.sqlite3", plan, experiments.Mode.MOCK)
+    ) as campaign:
+        assert campaign.record(item, observation)
+        assert campaign.observations()[item.key] == observation
+    checkpoints.save_report(scenario.project, scenario.vul_id, scenario.run_id, observation.report)
+    restored = checkpoints.load_report(scenario.project, scenario.vul_id, scenario.run_id)
+    assert restored.run_id == candidate.metadata["scenario_run_id"]
+    assert restored.experiment_id == plan.run_id
     assert observation.elapsed == 0.25
     assert observation.llm_calls == 0
     with pytest.raises(ValueError, match="origin"):
         observations.check_observation(plan, item, observation, "recorded")
+
+
+def test_paid_malformed_candidate_can_advance_after_resume(shared_budget, tmp_path, monkeypatch):
+    settings, ledger = shared_budget
+    ready = AnalyzeResult(ok=True)
+    scenario = Scenario(
+        project="toy",
+        vul_id="sum",
+        run_id="fixture-repair",
+        bug_json=tmp_path / "unused.json",
+        work_dir=tmp_path,
+    )
+
+    def make_engine(response):
+        provider = OpenAIProvider(settings, ledger)
+        data = json.dumps(
+            {
+                "model": settings.model,
+                "usage": {"prompt_tokens": 15, "completion_tokens": 5},
+                "choices": [{"finish_reason": "stop", "message": {"content": response}}],
+            }
+        ).encode()
+        monkeypatch.setattr(provider, "_post", lambda *_: (200, data))
+        return RepairEngine(
+            EngineSettings(max_attempts=2),
+            provider,
+            lambda *_: RepairInput(
+                source="int sum(int a, int b) { return a - b; }",
+                expected_behavior="Add the terms.",
+                first_line=1,
+                source_file="src/sum.c",
+            ),
+        )
+
+    first = make_engine("invalid candidate schema")
+    with pytest.raises(RepairError) as malformed:
+        first.generate(scenario, ready)
+    receipt = malformed.value
+    assert receipt.category == Failure.INVALID_CANDIDATE
+    assert receipt.attempt == 1 and receipt.usage.requests == 1
+    assert receipt.usage.estimated_cost_microdollars > 0
+
+    resumed = make_engine('{"patched_function":"int sum(int a, int b) { return a + b; }"}')
+    with pytest.raises(RepairError) as duplicate:
+        resumed.generate(scenario, ready, attempt=receipt.attempt)
+    assert duplicate.value.category == Failure.BUDGET_DENIED
+    assert duplicate.value.operation_id == receipt.operation_id
+    assert ledger.totals()["reserved_requests"] == 1
+    candidate = resumed.generate(scenario, ready, attempt=receipt.attempt + 1)
+    assert candidate.attempt == 2
+    assert candidate.metadata["operation_id"] != receipt.operation_id
+    totals = ledger.totals()
+    assert totals["reserved_requests"] == 2
+    assert totals["known_input_tokens"] == 30
+    assert totals["held_microdollars"] == 0
+    with pytest.raises(RepairError) as limit:
+        resumed.generate(scenario, ready, attempt=3)
+    assert limit.value.category == Failure.ATTEMPT_LIMIT
