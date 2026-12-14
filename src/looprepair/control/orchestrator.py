@@ -61,30 +61,27 @@ class Orchestrator:
             analysis_cache_hit=False,
         )
         wall_start = time.perf_counter()
+        prior_wall = 0.0
         last_candidate: Candidate | None = None
         last_validate: ValidateResult | None = None
 
         try:
+            if do_resume:
+                prior_wall = self._seed_from_prior_report(scenario, report)
+
             self._timed(report, "rebuild", lambda: self.lab.rebuild(scenario))
             analyze, hit = self._analyze(scenario, source_hash, fingerprint, do_resume, report)
             report.analysis_cache_hit = hit
 
-            start_attempt, pending, seed_cand, seed_val = self._resume_attempt_state(
+            start_attempt, pending, seed_cand, seed_val, terminal = self._resume_attempt_state(
                 scenario, do_resume, report
             )
 
-            if (
-                seed_cand is not None
-                and seed_val is not None
-                and pending is None
-                and should_stop_after_validate(
-                    seed_val.outcome, start_attempt, self.settings.max_attempts
-                )
-            ):
-                last_candidate, last_validate = seed_cand, seed_val
+            if terminal:
+                assert seed_val is not None
                 report.attempts = start_attempt
                 self._apply_final(report, seed_val)
-                return self._finish(report, wall_start, scenario)
+                return self._finish(report, wall_start, scenario, prior_wall)
 
             attempt = start_attempt
             while attempt <= self.settings.max_attempts:
@@ -99,7 +96,8 @@ class Orchestrator:
                     seed_cand, seed_val = None, None
                     if refined is None:
                         report.final_outcome = ValidateOutcome.ERROR
-                        report.attempts = attempt - 1
+                        report.plausible = False
+                        report.attempts = max(0, attempt - 1)
                         break
                     candidate, validate = refined
                 elif attempt == 1:
@@ -113,7 +111,8 @@ class Orchestrator:
                     )
                     if refined is None:
                         report.final_outcome = ValidateOutcome.ERROR
-                        report.attempts = attempt - 1
+                        report.plausible = False
+                        report.attempts = max(0, attempt - 1)
                         break
                     candidate, validate = refined
 
@@ -130,13 +129,36 @@ class Orchestrator:
 
         except Exception as exc:  # noqa: BLE001 — batch-friendly: record and return
             report.errors.append(f"orchestrator: {type(exc).__name__}: {exc}")
-            if report.final_outcome is None:
-                report.final_outcome = ValidateOutcome.ERROR
+            report.final_outcome = ValidateOutcome.ERROR
+            report.plausible = False
 
-        return self._finish(report, wall_start, scenario)
+        return self._finish(report, wall_start, scenario, prior_wall)
 
-    def _finish(self, report: RunReport, wall_start: float, scenario: Scenario) -> RunReport:
-        report.wall_clock_seconds = round(time.perf_counter() - wall_start, 6)
+    def _seed_from_prior_report(self, scenario: Scenario, report: RunReport) -> float:
+        """Load cumulative metrics from an existing report.json for this run_id.
+
+        Missing report → start fresh. Corrupt report → raise ArtifactError (fail loud).
+        """
+        path = (
+            self.store.run_dir(scenario.project, scenario.vul_id, scenario.run_id) / "report.json"
+        )
+        if not path.is_file():
+            return 0.0
+        prev = self.store.load_report(scenario.project, scenario.vul_id, scenario.run_id)
+        report.llm_calls = prev.llm_calls
+        report.timings = list(prev.timings)
+        report.errors = list(prev.errors)
+        return prev.wall_clock_seconds
+
+    def _finish(
+        self,
+        report: RunReport,
+        wall_start: float,
+        scenario: Scenario,
+        prior_wall: float,
+    ) -> RunReport:
+        process_seconds = time.perf_counter() - wall_start
+        report.wall_clock_seconds = round(prior_wall + process_seconds, 6)
         self.store.save_report(scenario.project, scenario.vul_id, scenario.run_id, report)
         return report
 
@@ -190,33 +212,41 @@ class Orchestrator:
         tuple[Candidate, ValidateResult] | None,
         Candidate | None,
         ValidateResult | None,
+        bool,
     ]:
+        """Return (start_attempt, pending, seed_cand, seed_val, terminal)."""
         if not do_resume:
-            return 1, None, None, None
+            return 1, None, None, None, False
 
         p, v, r = scenario.project, scenario.vul_id, scenario.run_id
         completed = self.store.completed_attempts(p, v, r)
+        next_k = (completed[-1] + 1) if completed else 1
+
+        # Orphan candidate at next_k (any attempt): re-validate only — no new LLM call.
+        if self.store.has_candidate(p, v, r, next_k) and not self.store.has_validate(
+            p, v, r, next_k
+        ):
+            report.resumed = True
+            candidate = self.store.load_candidate(p, v, r, next_k)
+
+            def _revalidate() -> ValidateResult:
+                result = self.lab.validate(scenario, candidate)
+                self.store.save_validate(p, v, r, next_k, result)
+                return result
+
+            validate = self._timed(report, "validate", _revalidate)
+            return next_k, (candidate, validate), None, None, False
+
         if not completed:
-            if self.store.has_candidate(p, v, r, 1) and not self.store.has_validate(p, v, r, 1):
-                report.resumed = True
-                candidate = self.store.load_candidate(p, v, r, 1)
-
-                def _revalidate() -> ValidateResult:
-                    result = self.lab.validate(scenario, candidate)
-                    self.store.save_validate(p, v, r, 1, result)
-                    return result
-
-                validate = self._timed(report, "validate", _revalidate)
-                return 1, (candidate, validate), None, None
-            return 1, None, None, None
+            return 1, None, None, None, False
 
         n = completed[-1]
         report.resumed = True
         candidate = self.store.load_candidate(p, v, r, n)
         validate = self.store.load_validate(p, v, r, n)
         if should_stop_after_validate(validate.outcome, n, self.settings.max_attempts):
-            return n, None, candidate, validate
-        return n + 1, None, candidate, validate
+            return n, None, candidate, validate, True
+        return n + 1, None, candidate, validate, False
 
     def _generate_attempt(
         self,
@@ -226,13 +256,13 @@ class Orchestrator:
         report: RunReport,
     ) -> tuple[Candidate, ValidateResult]:
         def _gen() -> Candidate:
+            report.llm_calls += 1  # count attempted call (even if it raises)
             cand = self.repair.generate(scenario, analyze)
             if cand.attempt != attempt:
                 cand = cand.model_copy(update={"attempt": attempt})
             self.store.save_candidate(
                 scenario.project, scenario.vul_id, scenario.run_id, cand
             )
-            report.llm_calls += 1
             return cand
 
         candidate = self._timed(report, "generate", _gen)
@@ -257,6 +287,7 @@ class Orchestrator:
             return None
 
         def _ref() -> Candidate:
+            report.llm_calls += 1  # count attempted call (even if it raises)
             cand = self.repair.refine(
                 scenario, analyze, prev_candidate, prev_validate, guide
             )
@@ -265,7 +296,6 @@ class Orchestrator:
             self.store.save_candidate(
                 scenario.project, scenario.vul_id, scenario.run_id, cand
             )
-            report.llm_calls += 1
             return cand
 
         candidate = self._timed(report, "refine", _ref)
