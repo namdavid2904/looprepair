@@ -39,17 +39,6 @@ def test_config_fingerprint_stable_and_sensitive(monkeypatch: pytest.MonkeyPatch
     assert a.config_fingerprint() != c.config_fingerprint()
 
 
-def test_fingerprint_includes_settings_labels() -> None:
-    """Labels live on Settings; fingerprint is derived — no separate manual pass."""
-    a = Settings(model_name="m", fingerprint_extra={"rank": "on"})
-    b = Settings(model_name="m", fingerprint_extra={"rank": "off"})
-    c = Settings(model_name="m", fingerprint_extra={"rank": "on"})
-    assert a.config_fingerprint() != b.config_fingerprint()
-    assert a.config_fingerprint() == c.config_fingerprint()
-    bare = Settings(model_name="m")
-    assert bare.config_fingerprint() != a.config_fingerprint()
-
-
 def test_fingerprint_ignores_ops_only_fields(tmp_path: Path) -> None:
     """runs_dir / resume_by_default must not change the analyze cache key."""
     base = Settings(model_name="m", experiment_id="e", runs_dir=Path("runs"))

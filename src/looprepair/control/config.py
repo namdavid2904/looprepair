@@ -32,8 +32,6 @@ class Settings(BaseSettings):
     resume_by_default: bool = True
     model_name: str | None = None
     experiment_id: str | None = None
-    # Optional experiment labels (e.g. ablation tags) stored on Settings itself.
-    fingerprint_extra: dict[str, str] = Field(default_factory=dict)
 
     def config_fingerprint(self) -> str:
         """Canonical fingerprint for analysis_cache_key and RunReport (no secrets).
@@ -47,9 +45,5 @@ class Settings(BaseSettings):
             for key, value in raw_dump.items()
             if key not in self._FINGERPRINT_EXCLUDE
         }
-        if "fingerprint_extra" in payload and isinstance(payload["fingerprint_extra"], dict):
-            payload["fingerprint_extra"] = dict(
-                sorted(payload["fingerprint_extra"].items())
-            )
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
