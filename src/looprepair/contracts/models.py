@@ -6,7 +6,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
+
+from looprepair.contracts.ids import assert_artifact_id
 
 
 class ValidateOutcome(StrEnum):
@@ -24,8 +26,14 @@ class Scenario(BaseModel):
 
     project: str
     vul_id: str
+    run_id: str
     bug_json: Path
     work_dir: Path
+
+    @field_validator("project", "vul_id", "run_id")
+    @classmethod
+    def _artifact_ids(cls, value: str, info: ValidationInfo) -> str:
+        return assert_artifact_id(value, field_name=info.field_name or "id")
 
 
 class Candidate(BaseModel):
@@ -57,6 +65,15 @@ class ValidateResult(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class GuideSignals(BaseModel):
+    """Compact ranking signals from lab (no raw taint logs)."""
+
+    cwe: str | None = None
+    sink: str | None = None
+    taint_summary: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class StageTiming(BaseModel):
     """Wall time for one named stage in the control-plane FSM."""
 
@@ -65,11 +82,16 @@ class StageTiming(BaseModel):
 
 
 class RunReport(BaseModel):
-    """Per-vulnerability run report under runs/<project>/<vul_id>/report.json."""
+    """Per-vulnerability run report under runs/<project>/<vul_id>/<run_id>/report.json."""
 
-    schema_version: str = "1"
+    schema_version: str = "2"
     project: str
     vul_id: str
+    run_id: str
+    experiment_id: str | None = None
+    model_name: str | None = None
+    config_fingerprint: str | None = None
+    analysis_cache_hit: bool | None = None
     attempts: int = Field(ge=0)
     plausible: bool = False
     resumed: bool = False
@@ -80,3 +102,8 @@ class RunReport(BaseModel):
     errors: list[str] = Field(default_factory=list)
     final_outcome: ValidateOutcome | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("project", "vul_id", "run_id")
+    @classmethod
+    def _artifact_ids(cls, value: str, info: ValidationInfo) -> str:
+        return assert_artifact_id(value, field_name=info.field_name or "id")
