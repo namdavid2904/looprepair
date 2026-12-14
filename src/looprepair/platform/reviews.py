@@ -31,7 +31,9 @@ class ReviewPacket(Record):
     review_id: Digest
     slot: ArtifactRef
     case_key: CaseKey
-    source_run_id: Identifier
+    experiment_id: Identifier
+    report_run_id: str
+    source_run_id: str
     candidate: CandidateEvidence
     developer_fix: FixReference | None
     origin: Literal["mock", "recorded"]
@@ -59,6 +61,7 @@ class Decision:
 
 
 def packets(
+    experiment_id: str,
     observations: dict[str, Observation],
     fixes: dict[str, FixReference],
 ) -> dict[str, ReviewPacket]:
@@ -68,10 +71,13 @@ def packets(
             continue
         case_key = "/".join(slot.split("/")[-2:])
         fix = fixes.get(case_key)
+        if data.report is None:
+            continue
         for candidate in data.candidates:
             identity = "|".join(
                 (
                     slot,
+                    experiment_id,
                     data.git_commit,
                     data.source_run_id,
                     data.origin,
@@ -84,6 +90,8 @@ def packets(
                 review_id=review_id,
                 slot=slot,
                 case_key=case_key,
+                experiment_id=experiment_id,
+                report_run_id=data.report.run_id,
                 source_run_id=data.source_run_id,
                 candidate=candidate,
                 developer_fix=fix,

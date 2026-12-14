@@ -12,6 +12,7 @@ build/
 .env.*
 !.env.example
 runs/
+/experiments/out/
 artifacts/
 *.log
 .coverage

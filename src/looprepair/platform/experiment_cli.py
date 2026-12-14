@@ -50,7 +50,7 @@ def write_reports(
 ) -> None:
     with campaign.snapshot():
         seen = campaign.observations()
-        review_packets = packets(seen, fixes)
+        review_packets = packets(campaign.plan.run_id, seen, fixes)
         review_decisions = decisions(review_packets, reviews)
         rows, summary = summarize(
             campaign.plan, campaign.mode, seen, review_packets, review_decisions
@@ -92,12 +92,12 @@ def write_reports(
 
 def markdown_summary(summary: dict) -> str:
     lines = [
-        f"# LoopRepair experiment run {summary['run_id']}",
+        f"# LoopRepair experiment {summary['experiment_id']}",
         "",
         f"Mode **{summary['mode']}**.",
         (
-            "Contains imported empirical records."
-            if summary["empirical_evidence_present"]
+            "Contains imported records with producer-supplied provenance."
+            if summary["recorded_evidence_present"]
             else "Empirical results are unavailable."
         ),
         "",
@@ -226,8 +226,16 @@ def collect_evidence(
                 break
         except ValidationError as error:
             # Imported strings (including arbitrary keys) may contain private data.
+            schema_error = any(
+                detail["type"] in {"report_schema_missing", "report_schema_unsupported"}
+                for detail in error.errors(include_input=False, include_context=False)
+            )
+            explanation = (
+                " Reports must explicitly declare schema_version 2." if schema_error else ""
+            )
             print(
-                f"Evidence file {index} failed schema validation ({error.error_count()} errors).",
+                f"Evidence file {index} failed validation ({error.error_count()} errors)."
+                f"{explanation}",
                 file=sys.stderr,
             )
             failures += 1
@@ -247,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--git-commit", help="Pin the implementation revision recorded by this campaign"
     )
-    parser.add_argument("--output", type=Path, default=Path("runs"))
+    parser.add_argument("--output", type=Path, default=Path("experiments/out"))
     parser.add_argument("--mode", type=Mode, choices=list(Mode), default=Mode.DRY_RUN)
     parser.add_argument("--experiment", type=Experiment, choices=list(Experiment), action="append")
     parser.add_argument("--evidence", type=Path, action="append", default=[])

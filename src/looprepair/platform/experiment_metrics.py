@@ -57,6 +57,8 @@ def compare_runners(rows: list[dict]) -> dict:
         team, upstream = by_key[case, "team"], by_key[case, "upstream"]
         if len(upstream_versions) == 1 and all(
             row["plausible"] is not None
+            and row["analysis_cache_hit"] is False
+            and row["resumed"] is False
             and (row["actual_model"] is not None or row["origin"] == "mock")
             for row in (team, upstream)
         ):
@@ -79,6 +81,9 @@ def compare_runners(rows: list[dict]) -> dict:
             else "unavailable"
         ),
         "comparable_cases": [team["case_key"] for team, _ in pairs],
+        "steady_cache_unverified": sum(
+            row["report_run_id"] is not None and row["analysis_cache_hit"] is None for row in steady
+        ),
         "case_outcomes": {
             arm: case_counts([row for row in steady if row["arm"] == arm])
             for arm in ("team", "upstream")
@@ -221,13 +226,16 @@ def summarize(
             {
                 "experiment": item.experiment,
                 "slot": item.key,
-                "run_id": plan.run_id,
+                "experiment_id": plan.run_id,
                 "case_key": item.case.key,
                 "project": item.case.project,
                 "arm": item.arm,
                 "trial": item.trial,
                 "status": status,
                 "source_run_id": data.source_run_id if data else None,
+                "report_run_id": report.run_id if report else None,
+                "analysis_cache_hit": report.analysis_cache_hit if report else None,
+                "resumed": report.resumed if report else None,
                 "origin": data.origin if data else None,
                 "runner": data.runner if data else None,
                 "adapter_revision": data.adapter_revision if data else None,
@@ -299,9 +307,9 @@ def summarize(
     grouped = {exp: [row for row in rows if row["experiment"] == exp] for exp in Experiment}
     smoke, plausible = grouped[Experiment.SMOKE], grouped[Experiment.PLAUSIBLE]
     summary = {
-        "run_id": plan.run_id,
+        "experiment_id": plan.run_id,
         "mode": mode,
-        "empirical_evidence_present": any(
+        "recorded_evidence_present": any(
             data.origin == "recorded" and data.report for data in observations.values()
         ),
         "smoke": {

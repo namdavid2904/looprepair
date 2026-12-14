@@ -2,8 +2,10 @@
 
 import csv
 import json
+import sqlite3
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -58,8 +60,18 @@ def pinned_config(tmp_path: Path) -> Path:
     return config
 
 
-def example(plan, work, *, outcome=ValidateOutcome.ACCEPT, elapsed=10.0, **changes) -> Observation:
+def example(
+    plan, work, *, outcome=ValidateOutcome.ACCEPT, elapsed=10.0, cache_hit=False, **changes
+) -> Observation:
+    data = mock_observation(plan, work).model_dump()
     report = RunReport(
+        schema_version="2",
+        run_id=changes.get("source_run_id", data["source_run_id"]),
+        experiment_id=plan.run_id,
+        model_name=plan.conditions.model.model,
+        config_fingerprint="fixture-config",
+        analysis_cache_hit=cache_hit,
+        resumed=False,
         project=work.case.project,
         vul_id=work.case.case_id,
         final_outcome=outcome,
@@ -68,7 +80,6 @@ def example(plan, work, *, outcome=ValidateOutcome.ACCEPT, elapsed=10.0, **chang
         llm_calls=2,
         wall_clock_seconds=elapsed,
     )
-    data = mock_observation(plan, work).model_dump()
     data.update(
         report=report,
         origin="recorded",
@@ -84,7 +95,7 @@ def example(plan, work, *, outcome=ValidateOutcome.ACCEPT, elapsed=10.0, **chang
 
 
 def report_summary(plan, observations, mode=Mode.IMPORT):
-    review_packets = packets(observations, {})
+    review_packets = packets(plan.run_id, observations, {})
     return summarize(plan, mode, observations, review_packets, decisions(review_packets, []))
 
 
@@ -241,7 +252,7 @@ def test_review_workflow_and_unique_vulnerability_count(plan):
         work.case.key: FixReference(repository="https://example.com/project", revision=REVISION)
     }
     seen = {work.key: data}
-    review_packets = packets(seen, refs)
+    review_packets = packets(plan.run_id, seen, refs)
     first, second = review_packets
 
     def review(review_id, person, value, role="independent"):
@@ -283,7 +294,7 @@ def test_review_workflow_and_unique_vulnerability_count(plan):
     assert summary["correctness"]["correct_cases"] == summary["plausible"]["plausible"] == 1
     assert summary["correctness"]["adjudicated_cases"] == 1
     with pytest.raises(ValueError, match="unavailable"):
-        decisions(packets(seen, {}), [a])
+        decisions(packets(plan.run_id, seen, {}), [a])
 
 
 def test_runner_metrics_have_matched_denominators_and_elapsed_scope(plan):
@@ -344,8 +355,10 @@ def test_campaign_records_resume_and_reject_conflicts(plan, tmp_path, pinned_con
         assert not campaign.record(first, data)
         with pytest.raises(ValueError, match="conflicting"):
             campaign.record(first, example(plan, first, elapsed=30))
+        same_case = next(item for item in plan.work if item.case == first.case and item != first)
         with pytest.raises(ValueError, match="another slot"):
-            campaign.record(second, example(plan, second, source_run_id=data.source_run_id))
+            campaign.record(same_case, example(plan, same_case, source_run_id=data.source_run_id))
+        assert campaign.record(second, example(plan, second, source_run_id=data.source_run_id))
         with pytest.raises(ValueError, match="origin"):
             campaign.record(second, mock_observation(plan, second))
         with pytest.raises(ValueError, match="conditions"):
@@ -372,10 +385,17 @@ def test_cli_dispatch_checkpoints_and_exports(tmp_path):
     assert len(observations) == 90
     assert all(observations[key] == value for key, value in original.items())
     assert {value["origin"] for value in observations.values()} == {"mock"}
-    assert not json.loads((root / "summary.json").read_text())["empirical_evidence_present"]
+    assert not json.loads((root / "summary.json").read_text())["recorded_evidence_present"]
     assert "Empirical results are unavailable" in (root / "summary.md").read_text()
     with (root / "cases.csv").open(newline="") as stream:
-        assert len(list(csv.DictReader(stream))) == 90
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 90
+    assert {row["experiment_id"] for row in rows} == {"mock"}
+    assert all(row["source_run_id"] == row["report_run_id"] for row in rows)
+    assert "run_id" not in rows[0]
+    packets_json = json.loads((root / "review-packets.json").read_text())
+    assert all(packet["experiment_id"] == "mock" for packet in packets_json)
+    assert all(packet["report_run_id"] == packet["source_run_id"] for packet in packets_json)
 
 
 def test_import_survives_bad_evidence_and_resumes(tmp_path, pinned_config, capsys):
@@ -410,7 +430,7 @@ def test_import_survives_bad_evidence_and_resumes(tmp_path, pinned_config, capsy
     assert main([*args, "--limit", "1"]) == 2
     summary = json.loads((tmp_path / plan.run_id / "summary.json").read_text())
     assert summary["smoke"]["completed"] == 2 and summary["smoke"]["blocked"] == 1
-    assert summary["empirical_evidence_present"]
+    assert summary["recorded_evidence_present"]
 
 
 def test_process_interruption_recovers_a_committed_checkpoint(tmp_path):
@@ -470,3 +490,134 @@ os._exit(77)
 def test_env_is_excluded():
     assert subprocess.run(["git", "check-ignore", ".env"], check=False).returncode == 0
     assert subprocess.check_output(["git", "ls-files", "--", ".env"], text=True) == ""
+
+
+@pytest.mark.parametrize("version", [None, "1", "3"])
+def test_wire_report_requires_explicit_v2(plan, version):
+    data = example(plan, plan.work[0]).model_dump(mode="json")
+    if version is None:
+        del data["report"]["schema_version"]
+    else:
+        data["report"]["schema_version"] = version
+    with pytest.raises(ValidationError, match="schema_version"):
+        Observation.model_validate_json(json.dumps(data))
+
+
+def test_import_validates_report_and_plan_identity(plan):
+    item = plan.work[0]
+    data = example(plan, item).model_dump()
+    data["report"]["run_id"] = "other-run"
+    with pytest.raises(ValidationError, match="source_run_id"):
+        Observation.model_validate(data)
+    del data["report"]["run_id"]
+    with pytest.raises(ValidationError, match="Field required"):
+        Observation.model_validate(data)
+
+    for key, value in (("experiment_id", "other-experiment"), ("model_name", "gpt-4o-mini")):
+        data = example(plan, item).model_dump()
+        data["report"][key] = value
+        with pytest.raises(ValueError, match=key):
+            check_observation(plan, item, Observation.model_validate(data), "recorded")
+
+    data = example(plan, item).model_dump()
+    data["usage"]["actual_model"] = "gpt-4o-mini"
+    with pytest.raises(ValueError, match="actual model"):
+        check_observation(plan, item, Observation.model_validate(data), "recorded")
+
+
+def test_mock_run_id_depends_on_configuration(plan):
+    item = plan.work[0]
+    first = mock_observation(plan, item)
+    assert first.source_run_id == first.report.run_id
+    assert first.report.experiment_id == plan.run_id
+    assert first.report.model_name == plan.conditions.model.model
+    assert first == mock_observation(plan, item)
+    changed = plan.conditions.model_copy(update={"case_timeout_seconds": 1})
+    assert mock_observation(
+        plan.model_copy(update={"conditions": changed}), item
+    ).source_run_id != (first.source_run_id)
+
+
+def test_steady_rejects_cache_hit_or_resume_and_omits_unknown_cache(plan):
+    work = [item for item in plan.work if item.experiment == Experiment.RUNNERS]
+    team = next(item for item in work if item.runner == "team" and item.trial == "steady")
+    upstream = next(item for item in work if item.case == team.case and item.runner == "upstream")
+    for field in ("analysis_cache_hit", "resumed"):
+        raw = example(plan, team).model_dump()
+        raw["report"][field] = True
+        with pytest.raises(ValueError, match="fresh run"):
+            check_observation(plan, team, Observation.model_validate(raw), "recorded")
+    unknown = example(plan, team, cache_hit=None)
+    check_observation(plan, team, unknown, "recorded")
+    _, summary = report_summary(plan, {team.key: unknown, upstream.key: example(plan, upstream)})
+    assert summary["runners"]["steady_cache_unverified"] == 1
+    assert summary["runners"]["median_case_seconds"]["n"] == 0
+
+
+@pytest.mark.parametrize("legacy_report", [True, False])
+def test_campaign_migrates_scoped_schema_or_preserves_legacy_payload(
+    tmp_path,
+    pinned_config,
+    legacy_report,
+):
+    plan = load_plan(pinned_config, "legacy", REVISION)
+    item = plan.work[0]
+    data = example(plan, item).model_dump(mode="json")
+    if legacy_report:
+        data["report"]["schema_version"] = "1"
+    payload = json.dumps(data)
+    path = tmp_path / "legacy.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE campaign (id INTEGER PRIMARY KEY, mode TEXT, plan TEXT)")
+        db.execute("INSERT INTO campaign VALUES (1, ?, ?)", (Mode.IMPORT, plan.model_dump_json()))
+        db.execute(
+            "CREATE TABLE evidence (slot TEXT PRIMARY KEY, "
+            "source_run_id TEXT UNIQUE, observation TEXT)"
+        )
+        db.execute(
+            "INSERT INTO evidence VALUES (?, ?, ?)", (item.key, data["source_run_id"], payload)
+        )
+    if legacy_report:
+        with pytest.raises(ValueError, match="database left unchanged"):
+            Campaign(path, plan, Mode.IMPORT)
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT * FROM evidence").fetchone() == (
+                item.key,
+                data["source_run_id"],
+                payload,
+            )
+    else:
+        with closing(Campaign(path, plan, Mode.IMPORT)) as campaign:
+            report = campaign.observations()[item.key].report
+            assert report is not None
+            assert report.model_dump(mode="json") == data["report"]
+            assert campaign.record(
+                plan.work[1],
+                example(
+                    plan,
+                    plan.work[1],
+                    source_run_id=data["source_run_id"],
+                ),
+            )
+
+
+def test_concurrent_campaign_import_is_idempotent(tmp_path, pinned_config):
+    plan = load_plan(pinned_config, "concurrent", REVISION)
+    item = plan.work[0]
+    data = example(plan, item)
+    path = tmp_path / "campaign.sqlite3"
+
+    def record():
+        with closing(Campaign(path, plan, Mode.IMPORT)) as campaign:
+            return campaign.record(item, data)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert sorted(workers.map(lambda _: record(), range(2))) == [False, True]
+
+
+def test_default_output_uses_experiment_directory(tmp_path, monkeypatch):
+    config = CONFIG.resolve()
+    monkeypatch.chdir(tmp_path)
+    assert main(["--config", str(config), "--git-commit", REVISION, "--run-id", "fixture"]) == 0
+    assert (tmp_path / "experiments/out/fixture/cases.csv").is_file()
+    assert not (tmp_path / "runs").exists()

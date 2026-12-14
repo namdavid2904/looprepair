@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from enum import StrEnum
 from hashlib import sha256
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, Field, StringConstraints, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
+from looprepair.contracts.ids import assert_artifact_id
 from looprepair.contracts.models import RunReport, ValidateOutcome
 from looprepair.platform.experiments import (
     Conditions,
@@ -73,7 +76,7 @@ class Usage(Record):
 class Observation(Record):
     schema_version: Literal[1] = 1
     slot: ArtifactRef
-    source_run_id: Identifier
+    source_run_id: str
     origin: Literal["mock", "recorded"]
     git_commit: GitSHA
     runner: Literal["team", "upstream-untouched", "upstream-adapted"]
@@ -97,17 +100,35 @@ class Observation(Record):
     usage: Usage | None = None
     recovery: Recovery | None = None
 
+    @field_validator("source_run_id")
+    @classmethod
+    def scoped_run_id(cls, value: str) -> str:
+        return assert_artifact_id(value, field_name="source_run_id")
+
     @field_validator("report", mode="before")
     @classmethod
     def keep_evaluation_fields(cls, value: object) -> object:
         # Free-form upstream diagnostics and metadata remain in the source artifact.
         if isinstance(value, RunReport):
-            value = value.model_dump(exclude_unset=True)
+            value = {**value.model_dump(exclude_unset=True), "schema_version": value.schema_version}
         if isinstance(value, dict):
+            if "schema_version" not in value:
+                raise PydanticCustomError(
+                    "report_schema_missing", "report schema_version is missing"
+                )
+            if value["schema_version"] != "2":
+                raise PydanticCustomError(
+                    "report_schema_unsupported", "unsupported report schema_version; expected 2"
+                )
             fields = {
                 "schema_version",
                 "project",
                 "vul_id",
+                "run_id",
+                "experiment_id",
+                "model_name",
+                "config_fingerprint",
+                "analysis_cache_hit",
                 "attempts",
                 "plausible",
                 "resumed",
@@ -136,10 +157,11 @@ class Observation(Record):
         if self.report is None and not self.disposition:
             raise ValueError("supply a run report or a disposition")
         if self.report and (
-            self.report.schema_version != "1"
-            or self.report.plausible != (self.report.final_outcome == ValidateOutcome.ACCEPT)
+            self.report.plausible != (self.report.final_outcome == ValidateOutcome.ACCEPT)
         ):
-            raise ValueError("incompatible run report schema or plausibility")
+            raise ValueError("incompatible run report plausibility")
+        if self.report and self.source_run_id != self.report.run_id:
+            raise ValueError("source_run_id must match report.run_id")
         if (
             self.report
             and self.report.final_outcome == ValidateOutcome.STILL_CRASHES
@@ -234,20 +256,26 @@ def check_observation(plan: Plan, item: WorkItem, data: Observation, origin: str
         raise ValueError("recovery trial needs recovery evidence")
     if (
         data.report
-        and data.report.resumed
+        and (data.report.resumed or data.report.analysis_cache_hit is True)
         and item.experiment == Experiment.RUNNERS
         and item.trial == "steady"
     ):
-        raise ValueError("steady runner comparison requires a fresh run")
+        raise ValueError(
+            "steady runner comparison requires a fresh run without an analysis cache hit"
+        )
     if data.report and data.report.attempts > (
         plan.conditions.max_iterations * plan.conditions.candidates_per_iteration
     ):
         raise ValueError("run report exceeds the planned candidate budget")
-    if data.report and (data.report.project, data.report.vul_id) != (
-        item.case.project,
-        item.case.case_id,
-    ):
-        raise ValueError("run report case mismatch")
+    if data.report:
+        if (data.report.project, data.report.vul_id) != (item.case.project, item.case.case_id):
+            raise ValueError("run report case mismatch")
+        if data.report.run_id != data.source_run_id:
+            raise ValueError("source_run_id must match report.run_id")
+        if data.report.experiment_id not in (None, plan.run_id):
+            raise ValueError("report experiment_id differs from the campaign")
+        if data.report.model_name not in (None, plan.conditions.model.model):
+            raise ValueError("report model_name differs from the planned model")
 
 
 def mock_observation(plan: Plan, item: WorkItem) -> Observation:
@@ -268,9 +296,22 @@ def mock_observation(plan: Plan, item: WorkItem) -> Observation:
         else ValidateOutcome.ACCEPT
     )
     elapsed = 1 + seed[1] / 100 + (item.runner == "upstream")
+    fingerprint = sha256(
+        json.dumps(
+            [plan.git_commit, plan.conditions.model_dump(mode="json"), features.model_dump()],
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    run_id = sha256(json.dumps([plan.run_id, item.key, fingerprint]).encode()).hexdigest()
     report = RunReport(
+        schema_version="2",
         project=item.case.project,
         vul_id=item.case.case_id,
+        run_id=run_id,
+        experiment_id=plan.run_id,
+        model_name=plan.conditions.model.model,
+        config_fingerprint=fingerprint,
+        analysis_cache_hit=False,
         attempts=1,
         plausible=outcome == ValidateOutcome.ACCEPT,
         final_outcome=outcome,
@@ -296,7 +337,7 @@ def mock_observation(plan: Plan, item: WorkItem) -> Observation:
     stamp = datetime(2000, 1, 1, tzinfo=UTC)
     return Observation(
         slot=item.key,
-        source_run_id=sha256(item.key.encode()).hexdigest(),
+        source_run_id=run_id,
         origin="mock",
         git_commit=plan.git_commit,
         runner="team" if item.runner == "team" else "upstream-untouched",
