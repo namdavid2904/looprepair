@@ -31,14 +31,16 @@ def test_accept_writes_artifacts_and_restores(tmp_path, scenario):
     assert lab.files[SOURCE] == ORIGINAL  # restored
     assert not any(p.endswith(".looprepair.bak") for p in lab.files)
 
-    case = tmp_path / "libtiff" / "CVE-2016-3186"
-    assert json.loads((case / "baseline.json").read_text())["crash_confirmed"] is True
+    vdir = tmp_path / "libtiff" / "CVE-2016-3186" / "run-1" / "validation"
+    assert json.loads((vdir / "baseline.json").read_text())["crash_confirmed"] is True
+    assert meta["validation"].startswith("libtiff/CVE-2016-3186/run-1/validation/attempt_1/")
     record = json.loads((tmp_path / meta["validation"]).read_text())
     assert record["outcome"] == "accept" and record["patch_sha256"] == meta["patch_sha256"]
     diff = (tmp_path / meta["patch"]).read_text()
     assert "-line 3\n+line 3 FIXED" in diff and diff.startswith("--- a/tools/gif2tiff.c")
     assert (tmp_path / meta["build_log"]).exists() and (tmp_path / meta["pov_log"]).exists()
-    assert meta["candidate_id"] == f"a1-{meta['patch_sha256'][:12]}"
+    assert len(meta["candidate_id"]) == 16  # content hash when repair gives no id
+    assert record["run_id"] == "run-1"
 
 
 def test_baseline_runs_once_and_before_any_patch(tmp_path, scenario):
@@ -129,6 +131,45 @@ def test_lab_down_is_error_not_crash(tmp_path, scenario):
 def test_given_candidate_id_is_kept_and_cleaned(tmp_path, scenario):
     result = engine(tmp_path, FakeLab()).validate(scenario, cand(candidate_id="round 1/c#2"))
     assert result.metadata["candidate_id"] == "round-1-c-2"
+
+
+def test_every_failure_still_writes_validation_json(tmp_path, scenario):
+    result = engine(tmp_path, FakeLab()).validate(scenario, cand(start=9, end=40))
+    record = json.loads((tmp_path / result.metadata["validation"]).read_text())
+    assert record["outcome"] == "compile_fail" and "bad line range" in record["message"]
+
+    class DownLab:
+        def run(self, *a, **k):
+            return CommandResult(1, stderr="Cannot connect to the Docker daemon")
+
+    down = engine(tmp_path, DownLab()).validate(scenario, cand(attempt=2))
+    assert json.loads((tmp_path / down.metadata["validation"]).read_text())["outcome"] == "error"
+
+
+def test_same_candidate_id_in_two_attempts_does_not_overwrite(tmp_path, scenario):
+    eng = engine(tmp_path, FakeLab())
+    first = eng.validate(scenario, cand(attempt=1, candidate_id="same"))
+    second = eng.validate(scenario, cand("line 4 FIXED\n", 4, 4, attempt=2, candidate_id="same"))
+    assert first.metadata["validation"] != second.metadata["validation"]
+    assert (tmp_path / first.metadata["validation"]).exists()
+    assert (tmp_path / second.metadata["validation"]).exists()
+
+
+def test_two_runs_of_the_same_bug_are_isolated(tmp_path, scenario):
+    eng = engine(tmp_path, FakeLab())
+    run2 = scenario.model_copy(update={"run_id": "run-2"})
+    a = eng.validate(scenario, cand())
+    b = eng.validate(run2, cand())
+    assert "/run-1/" in a.metadata["validation"] and "/run-2/" in b.metadata["validation"]
+    base = tmp_path / "libtiff" / "CVE-2016-3186"
+    assert (base / "run-1" / "validation" / "baseline.json").exists()
+    assert (base / "run-2" / "validation" / "baseline.json").exists()
+
+
+def test_unsafe_candidate_id_cannot_escape_the_run_folder(tmp_path, scenario):
+    result = engine(tmp_path, FakeLab()).validate(scenario, cand(candidate_id="../../etc"))
+    assert result.metadata["candidate_id"] == "etc"
+    assert result.metadata["validation"].startswith("libtiff/CVE-2016-3186/run-1/")
 
 
 def test_build_and_pov_use_right_folder_env_and_timeouts(tmp_path, scenario):

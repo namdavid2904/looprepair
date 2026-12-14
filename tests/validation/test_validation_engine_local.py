@@ -69,7 +69,11 @@ def toy(tmp_path):
     }
     (bug_dir / "bug.json").write_text(json.dumps(bug))
     scenario = Scenario(
-        project="toy", vul_id="BUG-1", bug_json=bug_dir / "bug.json", work_dir=bug_dir
+        project="toy",
+        vul_id="BUG-1",
+        run_id="run-1",
+        bug_json=bug_dir / "bug.json",
+        work_dir=bug_dir,
     )
     eng = ValidationEngine(LocalRunner(), runs_root=str(tmp_path / "runs"))
     assert eng.prepare(scenario).returncode == 0

@@ -41,7 +41,7 @@ def paper_patch(upstream: Path, project: str, vul_id: str) -> tuple[str, str, st
     return None
 
 
-def replay(engine: ValidationEngine, upstream: Path, project: str, vul_id: str) -> str:
+def replay(engine: ValidationEngine, upstream: Path, project: str, vul_id: str, run_id: str) -> str:
     found = paper_patch(upstream, project, vul_id)
     if not found:
         return f"SKIP {project}/{vul_id}: no released paper patch"
@@ -49,6 +49,7 @@ def replay(engine: ValidationEngine, upstream: Path, project: str, vul_id: str) 
     scenario = Scenario(
         project=project,
         vul_id=vul_id,
+        run_id=run_id,
         bug_json=Path(f"/data/vulnloc/{project}/{vul_id}/bug.json"),
         work_dir=Path(f"/data/vulnloc/{project}/{vul_id}"),
     )
@@ -83,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--upstream", type=Path, required=True, help="clone of Fino2020/LoopRepair")
     ap.add_argument("--container", default="LoopRepair")
     ap.add_argument("--runs", default="runs_paper_replay")
+    ap.add_argument("--run-id", default="paper-replay")
     args = ap.parse_args(argv)
 
     if args.all:
@@ -97,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     engine = ValidationEngine(DockerRunner(args.container), runs_root=args.runs)
     bad = 0
     for project, vul_id in bugs:
-        line = replay(engine, args.upstream, project, vul_id)
+        line = replay(engine, args.upstream, project, vul_id, args.run_id)
         bad += line.startswith("BAD")
         print(line, flush=True)
     return 1 if bad else 0

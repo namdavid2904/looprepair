@@ -23,14 +23,16 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 import posixpath
 import re
 import shlex
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from looprepair.contracts.models import Candidate, Scenario, ValidateOutcome, ValidateResult
-from looprepair.validation.artifacts import ArtifactStore
+from looprepair.validation.artifacts import ValidationArtifacts
 from looprepair.validation.bug import BugSpec
 from looprepair.validation.oracle import (
     CrashTestOutcome,
@@ -59,7 +61,7 @@ class ValidationEngine:
         strict_sanitizer: bool = False,
     ) -> None:
         self.runner = runner or DockerRunner()
-        self.store = ArtifactStore(runs_root)
+        self.store = ValidationArtifacts(runs_root)
         self.build_timeout = build_timeout_seconds
         self.test_timeout = test_timeout_seconds
         self.strict = strict_sanitizer
@@ -89,7 +91,7 @@ class ValidationEngine:
         Call this after the lab rebuild and before the first candidate. The
         result is cached in baseline.json so resumed runs reuse it.
         """
-        path = self.store.case_dir(scenario.project, scenario.vul_id) / "baseline.json"
+        path = self.store.baseline_path(scenario.project, scenario.vul_id, scenario.run_id)
         cached = None if refresh else self.store.read_json(path)
         if cached is not None:
             return cached
@@ -116,8 +118,16 @@ class ValidationEngine:
             "all_original_povs_passed": False,
         }
         state: dict[str, Any] = {"logs": {}}
+        # Decide the candidate's folder first, so every outcome (even a failure
+        # before the patch is touched) leaves a validation.json behind.
+        cid = _candidate_id(candidate)
+        meta["candidate_id"] = cid
+        cand_dir = self.store.candidate_dir(
+            scenario.project, scenario.vul_id, scenario.run_id, candidate.attempt, cid
+        )
+        meta["validation"] = self.store.ref(cand_dir / "validation.json")
         try:
-            outcome, message = self._run(scenario, candidate, meta, state)
+            outcome, message = self._run(scenario, candidate, meta, state, cand_dir)
         except CandidateError as exc:
             # upstream counts a patch that cannot be applied as a compile failure
             outcome, message = ValidateOutcome.COMPILE_FAIL, f"not applied: {exc}"
@@ -133,18 +143,22 @@ class ValidationEngine:
         if not meta["restored"]:
             message += " | RESTORE FAILED: source tree is dirty, restore /data from /data_bak"
 
-        cand_dir = state.get("cand_dir")
-        if cand_dir is not None:
-            for key, text in state["logs"].items():
-                meta[key] = self.store.write_text(cand_dir / f"{key[:-4]}.log", text)
-            meta["validation"] = self.store.ref(cand_dir / "validation.json")
-            record = dict(meta, project=scenario.project, vul_id=scenario.vul_id)
-            record.update(outcome=outcome.value, message=message)
-            self.store.write_json(cand_dir / "validation.json", record)
+        for key, text in state["logs"].items():
+            meta[key] = self.store.write_text(cand_dir / f"{key[:-4]}.log", text)
+        record = dict(
+            meta, project=scenario.project, vul_id=scenario.vul_id, run_id=scenario.run_id
+        )
+        record.update(outcome=outcome.value, message=message)
+        self.store.write_json(cand_dir / "validation.json", record)
         return ValidateResult(outcome=outcome, message=message, metadata=meta)
 
     def _run(
-        self, scenario: Scenario, candidate: Candidate, meta: dict[str, Any], state: dict
+        self,
+        scenario: Scenario,
+        candidate: Candidate,
+        meta: dict[str, Any],
+        state: dict,
+        cand_dir: Path,
     ) -> tuple[ValidateOutcome, str]:
         bug = self.bug(scenario)
         meta["baseline_crash_confirmed"] = bool(self.baseline(scenario)["crash_confirmed"])
@@ -162,11 +176,7 @@ class ValidationEngine:
                 tofile=f"b/{rel}",
             )
         )
-        digest = hashlib.sha256(diff.encode()).hexdigest()
-        cid = _candidate_id(candidate, digest)
-        meta.update(candidate_id=cid, patch_sha256=digest)
-        cand_dir = self.store.candidate_dir(scenario.project, scenario.vul_id, cid)
-        state["cand_dir"] = cand_dir
+        meta["patch_sha256"] = hashlib.sha256(diff.encode()).hexdigest()
         meta["patch"] = self.store.write_text(cand_dir / "patch.diff", diff)
         if not diff:
             raise CandidateError("candidate does not change the file")
@@ -282,11 +292,28 @@ class ValidationEngine:
             raise OSError(f"{what} failed in the lab: {res.stderr.strip()}")
 
 
-def _candidate_id(candidate: Candidate, digest: str) -> str:
+def _candidate_id(candidate: Candidate) -> str:
+    """Repair's candidate_id if given (cleaned to one path segment), else a content hash.
+
+    The folder is attempt_<N>/<candidate_id>, so the same id in two attempts
+    never collides.
+    """
     given = candidate.metadata.get("candidate_id")
-    raw = str(given) if given else f"a{candidate.attempt}-{digest[:12]}"
-    cid = _ID_SAFE.sub("-", raw).lstrip("-_.") or f"a{candidate.attempt}-{digest[:12]}"
-    return cid[:128]
+    if given:
+        cid = _ID_SAFE.sub("-", str(given)).strip("-_.")[:128]
+        if cid:
+            return cid
+    content = json.dumps(
+        {
+            "patched_function": candidate.patched_function,
+            "start_line": candidate.start_line,
+            "end_line": candidate.end_line,
+            "file": candidate.metadata.get("file"),
+            "diff": candidate.metadata.get("diff"),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(content.encode()).hexdigest()[:16]
 
 
 def _log(command: str, res: CommandResult) -> str:

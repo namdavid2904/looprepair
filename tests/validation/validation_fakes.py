@@ -86,6 +86,7 @@ def scenario() -> Scenario:
     return Scenario(
         project="libtiff",
         vul_id="CVE-2016-3186",
+        run_id="run-1",
         bug_json=Path(f"{BUG_DIR}/bug.json"),
         work_dir=Path(BUG_DIR),
     )

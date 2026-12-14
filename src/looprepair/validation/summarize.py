@@ -1,8 +1,9 @@
 """Turn saved validation artifacts into the evaluation table.
 
-    python -m looprepair.validation.summarize runs --out results/validation_summary
+    python -m looprepair.validation.summarize runs --run-id RUN \\
+        --out results/validation_summary
 
-Writes <out>.csv and <out>.md: one row per bug, our plausible yes/no next to
+Writes <out>.csv and <out>.md: one row per (bug, run_id), our plausible yes/no next to
 the paper's (data/paper_baseline.csv: the 27 of 53 bugs with a released
 plausible patch in upstream generated_patches/), plus totals, per-project
 counts, and an exact McNemar test on the paired paper-vs-ours outcomes.
@@ -17,13 +18,14 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from looprepair.contracts.models import ValidateOutcome
-from looprepair.validation.artifacts import ArtifactStore
+from looprepair.validation.artifacts import ValidationArtifacts
 
 DEFAULT_BASELINE = Path(__file__).parent / "data" / "paper_baseline.csv"
 
 COLUMNS = [
     "project",
     "vul_id",
+    "run_id",
     "baseline_crash_confirmed",
     "candidates",
     "attempts",
@@ -44,24 +46,27 @@ def load_baseline(path: Path = DEFAULT_BASELINE) -> dict[tuple[str, str], bool]:
         }
 
 
-def collect(runs_root: str | Path, baseline: dict[tuple[str, str], bool]) -> list[dict]:
-    store, rows = ArtifactStore(runs_root), []
-    root = Path(runs_root)
-    if not root.is_dir():
-        return rows
-    for case in sorted(p for p in root.glob("*/*") if (p / "candidates").is_dir()):
-        project, vul_id = case.parent.name, case.name
-        records = list(store.iter_validations(project, vul_id))
+def collect(
+    runs_root: str | Path,
+    baseline: dict[tuple[str, str], bool],
+    run_ids: set[str] | None = None,
+) -> list[dict]:
+    store, rows = ValidationArtifacts(runs_root), []
+    for project, vul_id, run_id in store.iter_runs():
+        if run_ids and run_id not in run_ids:
+            continue
+        records = list(store.iter_validations(project, vul_id, run_id))
         if not records:
             continue
         counts = Counter(r["outcome"] for r in records)
         accepted = [r for r in records if r["outcome"] == ValidateOutcome.ACCEPT]
-        base = store.read_json(case / "baseline.json") or {}
+        base = store.read_json(store.baseline_path(project, vul_id, run_id)) or {}
         paper, ours = baseline.get((project, vul_id)), bool(accepted)
         rows.append(
             {
                 "project": project,
                 "vul_id": vul_id,
+                "run_id": run_id,
                 "baseline_crash_confirmed": _yn(base.get("crash_confirmed")),
                 "candidates": len(records),
                 "attempts": max(r.get("attempt", 0) for r in records),
@@ -130,12 +135,13 @@ def to_markdown(rows: list[dict], t: dict) -> str:
     lines += [f"| {p} | {ok}/{n} |" for p, (ok, n) in t["by_project"].items()]
     lines += [
         "",
-        "| Project | Bug | Ours | Paper | Agree | Candidates | First plausible attempt |",
-        "|---|---|---|---|---|---|---|",
+        "| Project | Bug | Run | Ours | Paper | Agree | Candidates | First plausible attempt |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         lines.append(
-            f"| {r['project']} | {r['vul_id']} | {r['plausible']} | {r['paper_plausible'] or '?'} "
+            f"| {r['project']} | {r['vul_id']} | {r['run_id']} | {r['plausible']} "
+            f"| {r['paper_plausible'] or '?'} "
             f"| {r['agrees_with_paper'] or '?'} | {r['candidates']} "
             f"| {r['first_plausible_attempt'] or '-'} |"
         )
@@ -144,12 +150,17 @@ def to_markdown(rows: list[dict], t: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Summarize validation artifacts")
-    ap.add_argument("runs_root", help="folder holding <project>/<vul_id>/candidates/")
+    ap.add_argument("runs_root", help="runs folder (<project>/<vul_id>/<run_id>/validation/)")
+    ap.add_argument(
+        "--run-id",
+        action="append",
+        help="only these run ids (repeatable); use one run per bug for the paper comparison",
+    )
     ap.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
     ap.add_argument("--out", default="results/validation_summary", help="path without extension")
     args = ap.parse_args(argv)
 
-    rows = collect(args.runs_root, load_baseline(args.baseline))
+    rows = collect(args.runs_root, load_baseline(args.baseline), set(args.run_id or []))
     t = totals(rows)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -3,7 +3,8 @@
 `ValidationEngine.validate(scenario, candidate) -> ValidateResult` is the
 `validate` step of the `LabAdapter` protocol, built on the frozen contracts.
 It applies one candidate in the Docker lab, rebuilds, runs the PoV, restores
-the source, and saves everything under `runs/<project>/<vul_id>/`.
+the source, and saves everything under `runs/<project>/<vul_id>/<run_id>/validation/`.
+`Scenario.run_id` is required (PR #6), so separate runs of one bug never mix.
 
 Pass/fail rules are copied from upstream `test.py` / `scenario.py`, so
 "plausible" means the same thing as in the paper.
@@ -17,7 +18,8 @@ Pass/fail rules are copied from upstream `test.py` / `scenario.py`, so
 
 `metadata["file"]` can be an absolute path in the container, a path relative
 to the bug's source directory, or just a file name (looked up; must be unique).
-`metadata["candidate_id"]` is optional; default is `a<attempt>-<first 12 of patch sha256>`.
+`metadata["candidate_id"]` is optional (the repair engine sets one); it is cleaned to a single
+path segment. Without it the id is a 16-char hash of the candidate.
 
 ## Outcomes
 
@@ -37,17 +39,26 @@ to the bug's source directory, or just a file name (looked up; must be unique).
 `baseline_crash_confirmed`, `all_original_povs_passed`,
 `validation_policy` = `compile-and-all-original-povs`.
 
-Artifact refs are relative to `runs/` (e.g.
-`libtiff/CVE-2016-3186/candidates/a1-3f2c9d0e1b7a/patch.diff`), the format the
+Artifact refs are relative to `runs/`, e.g.
+`libtiff/CVE-2016-3186/run-1/validation/attempt_1/<candidate_id>/patch.diff`, the format the
 platform import expects. `restored: false` means the source tree is dirty:
 restore `/data` from `/data_bak` before the next run.
 
 ## Files on disk
 
-    runs/<project>/<vul_id>/
-        baseline.json                         unpatched PoV (must crash)
-        candidates/<candidate_id>/
-            patch.diff  build.log  pov.log  validation.json
+Paths come from control's `ArtifactStore.run_dir()`, so project / vul_id / run_id
+go through `assert_artifact_id`, and candidate ids are checked the same way.
+
+    runs/<project>/<vul_id>/<run_id>/
+        analyze.json, validate_attempt_<N>.json, report.json      (control)
+        validation/
+            baseline.json                                         unpatched PoV, must crash
+            attempt_<N>/<candidate_id>/
+                patch.diff  build.log  pov.log  validation.json
+
+Every call to `validate()` writes `validation.json`, including failures before
+the patch is applied. Candidates sit under their attempt, so reusing an id in a
+later attempt never overwrites the earlier record.
 
 ## Commands
 
@@ -59,7 +70,7 @@ restore `/data` from `/data_bak` before the next run.
     python -m looprepair.validation.replay_paper_patch --upstream ../upstream-looprepair --all
 
     # table for the Evaluation / Preliminary results slides
-    python -m looprepair.validation.summarize runs --out results/validation_summary
+    python -m looprepair.validation.summarize runs --run-id <run_id> --out results/validation_summary
 
 ## Use from the orchestrator / lab adapter
 
