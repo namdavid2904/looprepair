@@ -1,41 +1,79 @@
 #!/usr/bin/env bash
-# One-time lab setup for the LoopRepair Docker image (run inside WSL2 Ubuntu / Linux).
-# Usage: bash src/looprepair/lab/setup_lab.sh /path/to/clone/of/Fino2020/LoopRepair
-# Safe to run again: every step is skipped if it is already done.
-set -euo pipefail
+# One-time setup for the LoopRepair Docker lab.
+# Usage: setup_lab.sh /path/to/Fino2020/LoopRepair
+#
+# Configurable environment:
+#   IMAGE          Docker image
+#   CONTAINER_NAME Container name
+#   CONDA_PREFIX   Miniconda installation directory
+#   CONDA_ENV      Python environment name
 
-UPSTREAM="${1:?Give the path to your clone of https://github.com/Fino2020/LoopRepair}"
+set -Eeuo pipefail
+
+UPSTREAM="${1:?Usage: $0 /path/to/Fino2020/LoopRepair}"
 UPSTREAM="$(cd "$UPSTREAM" && pwd)"
-IMAGE="fino2020/looprepair:v1.0"
-NAME="LoopRepair"
-MINICONDA="Miniconda3-py39_4.12.0-Linux-x86_64.sh"   # newer Miniconda needs glibc >= 2.28; the image has 2.27
+
+IMAGE=${IMAGE:-fino2020/looprepair:v1.0}
+CONTAINER_NAME=${CONTAINER_NAME:-LoopRepair}
+CONDA_PREFIX=${CONDA_PREFIX:-/root/miniconda3}
+CONDA_ENV=${CONDA_ENV:-looprepair}
+DATA_ROOT=${DATA_ROOT:-/data}
+DATA_BACKUP_ROOT=${DATA_BACKUP_ROOT:-/data_bak}
+MINICONDA=${MINICONDA:-Miniconda3-py39_4.12.0-Linux-x86_64.sh}
 
 mkdir -p "$UPSTREAM/results" "$UPSTREAM/logs"
 
-echo "== 1. container =="
-if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
-  docker start "$NAME" >/dev/null
-  echo "container $NAME exists, started"
+echo "== 1. Container =="
+if docker ps -a --format '{{.Names}}' | grep -Fxq "$CONTAINER_NAME"; then
+  docker start "$CONTAINER_NAME" >/dev/null
+  echo "Container $CONTAINER_NAME exists and is started."
 else
-  docker run -d --name "$NAME" \
+  docker run -d --name "$CONTAINER_NAME" \
     -v "$UPSTREAM/results:/results" \
     -v "$UPSTREAM/logs:/logs" \
     -v "$UPSTREAM/src:/looprepair" \
     "$IMAGE" sleep infinity
 fi
 
-echo "== 2. backup of /data (13 GB, only if no backup yet) =="
-docker exec "$NAME" bash -c '[ -d /data_bak ] && echo "backup exists" || (cp -r /data /data_bak && echo BACKUP_OK)'
+echo "== 2. Dataset backup =="
+docker exec -e DATA_ROOT="$DATA_ROOT" -e DATA_BACKUP_ROOT="$DATA_BACKUP_ROOT" \
+  "$CONTAINER_NAME" bash -c \
+  '[ -d "$DATA_BACKUP_ROOT" ] && echo "Backup exists" || (cp -r "$DATA_ROOT" "$DATA_BACKUP_ROOT" && echo BACKUP_OK)'
 
 echo "== 3. Miniconda =="
-docker exec "$NAME" bash -c "[ -x /root/miniconda3/bin/conda ] && echo 'conda exists' || (cd /tmp && wget -q https://repo.anaconda.com/miniconda/$MINICONDA && bash $MINICONDA -b -p /root/miniconda3)"
+docker exec -e CONDA_PREFIX="$CONDA_PREFIX" -e MINICONDA="$MINICONDA" \
+  "$CONTAINER_NAME" bash -c '
+    if [ -x "$CONDA_PREFIX/bin/conda" ]; then
+      echo "Conda exists: $CONDA_PREFIX"
+    else
+      cd /tmp
+      wget -q "https://repo.anaconda.com/miniconda/$MINICONDA"
+      bash "$MINICONDA" -b -p "$CONDA_PREFIX"
+    fi
+  '
 
-echo "== 4. Python 3.9 environment =="
-docker exec "$NAME" bash -c '[ -d /root/miniconda3/envs/looprepair ] && echo "env exists" || env -u PYTHONPATH /root/miniconda3/bin/conda create -y -n looprepair python=3.9.12'
+echo "== 4. Python environment =="
+docker exec -e CONDA_PREFIX="$CONDA_PREFIX" -e CONDA_ENV="$CONDA_ENV" \
+  "$CONTAINER_NAME" bash -c '
+    if [ -d "$CONDA_PREFIX/envs/$CONDA_ENV" ]; then
+      echo "Environment exists: $CONDA_ENV"
+    else
+      env -u PYTHONPATH "$CONDA_PREFIX/bin/conda" create -y \
+        -n "$CONDA_ENV" python=3.9.12
+    fi
+  '
 
-echo "== 5. requirements =="
-docker cp "$UPSTREAM/requirements.txt" "$NAME:/tmp/requirements.txt"
-docker exec "$NAME" bash -c 'env -u PYTHONPATH /root/miniconda3/envs/looprepair/bin/pip install -q -r /tmp/requirements.txt'
+echo "== 5. Requirements =="
+docker cp "$UPSTREAM/requirements.txt" "$CONTAINER_NAME:/tmp/requirements.txt"
+docker exec -e CONDA_PREFIX="$CONDA_PREFIX" -e CONDA_ENV="$CONDA_ENV" \
+  "$CONTAINER_NAME" bash -c '
+    env -u PYTHONPATH "$CONDA_PREFIX/envs/$CONDA_ENV/bin/pip" \
+      install -q -r /tmp/requirements.txt
+  '
 
-echo "== 6. check =="
-docker exec "$NAME" bash -c 'env -u PYTHONPATH /root/miniconda3/envs/looprepair/bin/python -c "import openai, tree_sitter, loguru, json_repair; print(\"IMPORTS_OK\")"'
+echo "== 6. Import check =="
+docker exec -e CONDA_PREFIX="$CONDA_PREFIX" -e CONDA_ENV="$CONDA_ENV" \
+  "$CONTAINER_NAME" bash -c '
+    env -u PYTHONPATH "$CONDA_PREFIX/envs/$CONDA_ENV/bin/python" -c \
+      "import openai, tree_sitter, loguru, json_repair; print(\"IMPORTS_OK\")"
+  '
