@@ -135,8 +135,9 @@ def test_lab_and_repair_protocols_are_structural() -> None:
         first = repair.generate(scenario, analyze)
         assert first.attempt == 1
         assert repair.generate(scenario, analyze, attempt=2).attempt == 2
-        assert repair.refine(scenario, analyze, first, validation).attempt == 2
-        assert repair.refine(scenario, analyze, first, validation, attempt=3).attempt == 3
+        assert repair.refine(scenario, analyze, first, validation, GuideSignals()).attempt == 2
+        guide = GuideSignals(sink="sum")
+        assert repair.refine(scenario, analyze, first, validation, guide, attempt=3).attempt == 3
 
     uses_lab(FakeLab())
     uses_repair(FakeRepair())

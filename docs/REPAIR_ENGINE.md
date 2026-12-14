@@ -1,6 +1,6 @@
 # Repair engine
 
-The repair package adds a concrete `RepairAdapter`, a deterministic fixture provider, and an OpenAI text transport. The adapter generates one candidate per call from a caller-approved function and a benign behavioral requirement. Nam owns dispatch and checkpoints, Batuhan owns analysis and ranking, and Aarya owns validation and artifacts. The shared contracts and teammate packages are unchanged.
+The repair package adds a concrete `RepairAdapter`, a deterministic fixture provider, and an OpenAI text transport. The adapter generates one candidate per call from a caller-approved function and a benign behavioral requirement. Nam owns dispatch and checkpoints, Batuhan owns analysis and ranking, and Aarya owns validation and artifacts.
 
 ## Upstream use and distribution
 
@@ -27,7 +27,7 @@ The reference is LoopRepair at `d71a9387e2e793b9764c007edd17bdebfb8c3c81`. GitHu
 | Component boundaries | Compatible interface only | The control, repair, lab, validation, and report contracts compose in synthetic tests. Production execution still needs Nam’s control plane and the lab interfaces. |
 | Validation assumptions | Compatible interface only | PR #4 emits the planned policy ID `compile-and-all-original-povs`, baseline confirmation, patch digest, and validation reference. The paper also discusses additional fuzz-generated checks. Report that coverage separately and verify real parity before interpreting results. |
 | Equivalent experiment conditions | Unverified | Registry digest and platform are available. Both producers must attest benchmark revision, immutable image, model and decoding settings, budgets, resource limits, and validation policy. |
-| Ablation | Blocked by another component | Location-enabled requests fail explicitly. The ranking producer supplies its effective flag. Verified disabled-stage behavior is still required for all four arms. |
+| Ablation | Blocked by another component | This adapter rejects requests that enable location prediction or trace ranking. The ranking producer supplies its effective flag. Verified disabled-stage behavior is still required for all four arms. |
 | Orchestration and timing | Unverified | Upstream documents Ubuntu 22.04 under WSL2 and Python 3.9.11. PR #3’s SQLite state checkpoints evidence ingestion. Nam’s production stages, setup exclusion, interruption, and recovery still need measurement under matched conditions. |
 | Research-relevant generation differences | Intentional deviation | Scoped defensive inputs, explicit caps, strict response parsing, and conservative request accounting are implemented for this adapter. Function extraction and the original location- and trace-guided method remain outside its implementation. |
 
@@ -55,18 +55,14 @@ Four compatibility tests require the independent experiment package. A fifth als
 
 ```bash
 integration_dir="$(mktemp -d /tmp/looprepair-combined.XXXXXX)"
-git worktree add --detach "$integration_dir" e565915b30db9e72676885a59e11d2d545d40464
-for ref in 29346351b01879fe60b444f9b89bce2d525bddb8 \
-           3d20a89fc7833964c33d8a0b670c61631259807b \
-           e2b32e4136814715cfbcf9201ce2832ee047728d feat/repair-engine
-do
-  git diff --binary "4f15064...$ref" | git -C "$integration_dir" apply --whitespace=nowarn
-done
+git worktree add --detach "$integration_dir" feat/repair-engine
+git diff --binary 4458f938934a0fdafbd4df3a64b02c1c99165f24..eae9f0d0626d984f6b7410c8bc5fc17a92848c79 \
+  | git -C "$integration_dir" apply
 (
   cd "$integration_dir"
   python3.11 -m venv .venv
   .venv/bin/python -m pip install -e '.[dev]'
-  .venv/bin/python -m pytest -ra
+  .venv/bin/python -m pytest -ra tests/repair/test_experiment_integration.py
   .venv/bin/ruff check src tests
 )
 ```
@@ -110,7 +106,11 @@ assert candidate.metadata["usage"]["requests"] == 0
 
 `generate` uses the analysis readiness bit and the approved-input resolver. `refine` accepts a candidate from the same run, case, source context, and requested configuration after compilation fails or validation remains unsuccessful. It sends the previous candidate and a short fixed outcome summary. Paths on `Scenario` and `AnalyzeResult`, raw validation diagnostics, and developer-fix artifacts remain with their respective components. Provide a source-relative `source_file` and `first_line` together. The engine raises `CONTEXT_UNAVAILABLE` before calling a provider if location is missing or incomplete. The built-in mock may use a wholly unlocated function. The source filename stays local in `Candidate.metadata["file"]`, and the returned range describes the original supplied function. It is independent of patch-hunk prediction.
 
+Candidate parsing preserves the supplied function’s whitespace, including leading indentation and trailing newlines. Blank text, Markdown fences, and embedded NUL characters are rejected.
+
 The shared `RepairAdapter` exposes keyword-only `attempt` on both methods. A positional `generate(scenario, analyze)` starts at attempt 1, and a positional `refine(scenario, analyze, candidate, validation)` defaults to the candidate’s attempt plus one. For candidate rounds and recovery, Nam passes the checkpointed attempt explicitly. When refining a selected earlier candidate, the explicit attempt must be greater than that candidate’s attempt. The control plane owns the monotonically increasing candidate attempt, round membership, checkpointing, and stopping conditions. Provider retries stay within the same operation. A new candidate attempt uses a new operation ID.
+
+The control plane may pass its typed handoff as `refine(scenario, analyze, candidate, validation, guide, attempt=attempt)`, where `guide` is a `GuideSignals` value from the lab. The current prompt uses normalized validation feedback. Enabling `trace_ranking` or `location_prediction` raises `FEATURE_UNAVAILABLE` before provider dispatch. When both options are off, this adapter attests that it ran no location prediction and leaves trace-ranking attestation to the producer.
 
 For a settled paid reply that cannot be parsed, persist the failure category, attempt, operation ID, and usage from `RepairError` before advancing. Restart at the checkpointed next attempt if policy permits. Repeating a settled attempt is denied by the ledger. An ambiguous request stops progress until reconciliation. If the worker exits after the ledger settles and before the failure or candidate checkpoint is durable, reconcile with the ledger and the control-plane checkpoint before assigning another attempt. The engine has no unattended retry for malformed candidates.
 
@@ -136,7 +136,9 @@ provider = OpenAIProvider(settings, ledger)
 
 Each request requires a reservation against the complete context-window bound plus the configured maximum output. Every confirmed rate-limit retry gets a separate reservation. Quota, credential, and model errors close the logical operation. Settle known rejected requests using validated provider token usage if present. Exact status/code pairs that establish pre-admission rejection settle at zero when usage is absent. An otherwise confirmed rejection without usage keeps the conservative reservation estimate. Invalid usage data or unknown outcomes stay pending. An ambiguous response, timeout or model mismatch holds the reservation and prevents further funded requests through that ledger until reconciliation. The provider never bypasses reservations for automatic HTTP or SDK retries. Use one ledger for the funded phase and reconcile held requests before attempting new ones. Usage and price estimates remain subject to provider billing.
 
-The repair branch declares the accounting protocol structurally. Tests use PR #3’s real ledger with simulated HTTP responses to verify retries, deduplication, and unresolved charges.
+If the ledger returns incompatible caps before dispatch, the provider settles the reservation as failed with zero tokens and reports `CONFIGURATION`. The ledger keeps the failed attempt record and releases the budget hold. A failed settlement reports `BUDGET_UNRESOLVED` and preserves the hold for reconciliation.
+
+Standalone tests use an in-tree ledger double to check this lifecycle, including whether a subsequent authorized operation can proceed. Integration tests use PR #3’s real ledger with simulated HTTP responses to verify retries, deduplication, and unresolved charges.
 
 ### Live connectivity receipt
 
@@ -153,7 +155,7 @@ Master at `4f15064` provides PR #6’s v2 contracts and checkpoint store. The co
 | 1. Smoke | Experiment plan, Table 2 comparison, candidate, and usage interfaces | Nam wires the lifecycle and checkpointing. Batuhan and Aarya supply approved analysis and validation evidence for the fixed cases. Confirm the pinned upstream reference conditions before interpreting agreements. |
 | 2. Plausibility | Cohort selection, report importer, stable IDs, and accounting | Nam and Batuhan supply the round and selection policy. Batuhan and Aarya confirm baselines and validation coverage for the cohort. |
 | 3. Correctness | Review packet and artifact schemas, digest and source range verified with fixtures | Nam forwards PR #4’s `patch`, `patch_sha256`, and `validation` references. Reviewers need genuine candidates, verified developer fixes, and independent verdicts. |
-| 4. Ablation | Four planned arms and explicit unsupported location behavior in this adapter | The location and ranking producers must supply verified fallback behavior and attest to both effective flags. PR #3 rejects partial attestations. Nam enforces otherwise identical conditions. |
+| 4. Ablation | Four planned arms and explicit errors for unsupported location and ranking options in this adapter | The location and ranking producers must supply verified fallback behavior and attest to both effective flags. PR #3 rejects partial attestations. Nam enforces otherwise identical conditions. |
 | 5. Runners | Planned paired metrics, model usage, and an immutable upstream image reference | Nam records comparable setup, case timing, and checkpoint outcomes. Both producers must attest to matching conditions and disclose their runner provenance before paired inference. |
 
 In PR #3, map `Candidate.metadata["usage"]` fields `actual_model`, `input_tokens`, `output_tokens`, `retries`, and `estimated_cost_microdollars` to the observation’s `Usage` object after aggregating all attempts. Map `requests` to `RunReport.llm_calls`. Attach unresolved reservations separately in the originating telemetry. Pass `candidate_id` and `attempt` to `CandidateEvidence` along with the persisted patch digest and artifact references. Populate `effective_features` from actual producers. Unavailable evidence remains unavailable in Phase 1 reporting.

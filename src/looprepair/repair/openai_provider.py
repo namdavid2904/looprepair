@@ -230,14 +230,14 @@ class OpenAIProvider(Generic[ReservationT]):
             or caps.timeout_seconds != self.settings.request_timeout_seconds
             or caps.reserved_microdollars <= 0
         ):
-            raise RepairError(
-                Failure.BUDGET_UNRESOLVED,
-                usage.model_copy(
-                    update={
-                        "reserved_unresolved_microdollars": max(caps.reserved_microdollars, 0),
-                    }
-                ),
+            pending = usage.model_copy(
+                update={
+                    "reserved_unresolved_microdollars": max(caps.reserved_microdollars, 0),
+                }
             )
+            # Dispatch has not begun. Release these caps as a failed, zero-token reservation.
+            settled = self._settle(caps, pending, close_operation=False, tokens=(0, 0))
+            raise RepairError(Failure.CONFIGURATION, settled)
         return caps
 
     def _settle(

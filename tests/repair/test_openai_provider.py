@@ -39,9 +39,11 @@ class AccountingStub:
         assert isinstance(today, date)
         if self.exhausted:
             raise ValueError("private ledger detail")
+        if len(self.reservations) != len(self.settlements):
+            raise ValueError("an unresolved request is already reserved")
         result = Caps(
             operation,
-            len(self.reservations) + 1,
+            sum(caps.operation == operation for caps in self.reservations) + 1,
             max_input_tokens,
             self.settings.max_output_tokens,
             self.settings.request_timeout_seconds,
@@ -57,6 +59,8 @@ class AccountingStub:
         actual_model: str,
         tokens: tuple[int, int] | None = None,
     ) -> None:
+        assert len(self.reservations) == len(self.settlements) + 1
+        assert caps is self.reservations[-1]
         self.settlements.append((caps, success, actual_model, tokens))
 
 
@@ -273,23 +277,58 @@ def test_budget_exhaustion_never_dispatches(provider, accounting, completion_req
     assert not accounting.reservations
 
 
-def test_disagreement_with_reserved_caps_never_dispatches(
+@pytest.mark.parametrize("settlement_succeeds", [True, False])
+def test_unused_reservation_on_disagreement_with_reserved_caps(
     provider,
     accounting,
     completion_request,
     monkeypatch,
+    settlement_succeeds,
 ):
-    monkeypatch.setattr(
-        accounting,
-        "reserve",
-        lambda operation, *_args, **_kwargs: Caps(operation, timeout_seconds=3),
-    )
+    reserve = accounting.reserve
+
+    def wrong_timeout(operation, max_input_tokens, *, today):
+        caps = reserve(operation, max_input_tokens, today=today)
+        if operation == completion_request.operation_id:
+            caps.timeout_seconds -= 1
+        return caps
+
+    def report_settlement_failure(*args, **kwargs):
+        raise ValueError("ledger unavailable")
+
+    dispatch_timeouts = []
+
+    def exchange(_payload, timeout):
+        dispatch_timeouts.append(timeout)
+        return 200, _reply()
+
+    monkeypatch.setattr(accounting, "reserve", wrong_timeout)
+    monkeypatch.setattr(provider, "_post", exchange)
+    if not settlement_succeeds:
+        monkeypatch.setattr(accounting, "settle", report_settlement_failure)
     with pytest.raises(RepairError) as error:
         provider.complete(completion_request)
-    assert error.value.category == Failure.BUDGET_UNRESOLVED
+    assert not dispatch_timeouts
     assert error.value.usage.requests == 0
-    assert error.value.usage.reserved_unresolved_microdollars == 20_000
-    assert not accounting.settlements
+    assert error.value.usage.actual_model is None
+    assert error.value.usage.estimated_cost_microdollars == 0
+    next_request = completion_request.model_copy(update={"operation_id": "another-operation"})
+    if settlement_succeeds:
+        assert error.value.category == Failure.CONFIGURATION
+        assert error.value.usage.reserved_unresolved_microdollars == 0
+        assert accounting.settlements == [
+            (accounting.reservations[0], False, MODEL_SNAPSHOT, (0, 0))
+        ]
+        assert provider.complete(next_request).usage.estimated_cost_microdollars == 16
+        assert dispatch_timeouts == [accounting.settings.request_timeout_seconds]
+    else:
+        assert error.value.category == Failure.BUDGET_UNRESOLVED
+        assert error.value.usage.reserved_unresolved_microdollars == 20_000
+        assert not accounting.settlements
+        with pytest.raises(RepairError) as blocked:
+            provider.complete(next_request)
+        assert blocked.value.category == Failure.BUDGET_DENIED
+        assert not dispatch_timeouts
 
 
 def test_retry_requires_another_reservation(provider, accounting, completion_request, monkeypatch):

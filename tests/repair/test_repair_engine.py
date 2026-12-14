@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from looprepair.contracts.models import (
     AnalyzeResult,
     Candidate,
+    GuideSignals,
     Scenario,
     ValidateOutcome,
     ValidateResult,
@@ -106,7 +107,10 @@ def test_repair_protocol_and_candidate_serialization(scenario, provider):
     assert generate(adapter) == candidate
 
 
-def test_refine_uses_only_normalized_validation_feedback(scenario, provider):
+@pytest.mark.parametrize(
+    "guide", [(), (GuideSignals(sink="private guide marker", taint_summary="private summary"),)]
+)
+def test_refine_uses_only_normalized_validation_feedback(scenario, provider, guide):
     engine = RepairEngine(EngineSettings(), provider, approved)
     first = engine.generate(scenario, AnalyzeResult(ok=True))
     result = engine.refine(
@@ -118,6 +122,7 @@ def test_refine_uses_only_normalized_validation_feedback(scenario, provider):
             message="private diagnostic marker",
             metadata={"artifact": "private artifact marker"},
         ),
+        *guide,
     )
     content = json.loads(provider.calls[-1].content)
     assert content["previous_candidate"] == _PATCH
@@ -196,7 +201,13 @@ def test_refinement_rejects_changed_approved_context(scenario, provider):
 @pytest.mark.parametrize(
     "location, ranking", [(True, True), (False, True), (True, False), (False, False)]
 )
-def test_requested_and_effective_flags_are_distinct(scenario, provider, location, ranking):
+def test_feature_config_is_supported_or_rejected_before_dispatch(
+    scenario, provider, location, ranking
+):
+    analysis = AnalyzeResult(ok=True)
+    baseline = RepairEngine(EngineSettings(), provider, approved).generate(scenario, analysis)
+    validation = ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL)
+    provider.calls.clear()
     engine = RepairEngine(
         EngineSettings(
             features=Features(location_prediction=location, trace_ranking=ranking),
@@ -204,16 +215,19 @@ def test_requested_and_effective_flags_are_distinct(scenario, provider, location
         provider,
         approved,
     )
-    if location:
+    if location or ranking:
         with pytest.raises(RepairError) as unsupported:
-            engine.generate(scenario, AnalyzeResult(ok=True))
+            engine.generate(scenario, analysis)
+        assert unsupported.value.category == Failure.FEATURE_UNAVAILABLE
+        with pytest.raises(RepairError) as unsupported:
+            engine.refine(scenario, analysis, baseline, validation, GuideSignals(sink="sum"))
         assert unsupported.value.category == Failure.FEATURE_UNAVAILABLE
         assert not provider.calls
     else:
-        candidate = engine.generate(scenario, AnalyzeResult(ok=True))
+        candidate = engine.generate(scenario, analysis)
         assert candidate.metadata["requested_features"] == {
             "location_prediction": False,
-            "trace_ranking": ranking,
+            "trace_ranking": False,
         }
         assert candidate.metadata["effective_features"] == {
             "location_prediction": False,
@@ -250,8 +264,11 @@ def test_resolver_failure_does_not_disclose_diagnostics(scenario, provider):
     "response",
     [
         "not a completion object",
+        '{"patched_function":""}',
         '{"patched_function":"  "}',
         '{"patched_function":"```code```"}',
+        json.dumps({"patched_function": " \n  ```c\nint sum() { return 1; }\n  ```\t\n"}),
+        json.dumps({"patched_function": "  int sum() {\x00 return 1; }\n"}),
         '{"patched_function":"int example() {}", "unexpected":"raw marker"}',
     ],
 )
@@ -262,6 +279,36 @@ def test_malformed_candidate_is_redacted(scenario, response):
     assert error.value.category == Failure.INVALID_CANDIDATE
     assert error.value.usage is not None and error.value.usage.requests == 0
     assert response not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "filename, patch",
+    [
+        ("sum.c", "    int sum(int a, int b) {\n        return a +  b;\n    }\n"),
+        ("sum.cpp", "\tint total(int a, int b) const {\n\n\t\treturn a + b;\n\t}\n"),
+    ],
+)
+def test_candidate_preserves_multiline_function_whitespace(scenario, filename, patch):
+    engine = RepairEngine(
+        EngineSettings(),
+        MockProvider(json.dumps({"patched_function": patch})),
+        lambda *_: RepairInput(
+            source=patch.replace("a +", "a -"),
+            expected_behavior="Add the operands.",
+            first_line=8,
+            source_file=filename,
+        ),
+    )
+    analysis = AnalyzeResult(ok=True)
+    candidate = engine.generate(scenario, analysis)
+    restored = Candidate.model_validate_json(candidate.model_dump_json())
+    assert restored.patched_function == patch
+    assert (
+        engine.refine(
+            scenario, analysis, restored, ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL)
+        ).patched_function
+        == patch
+    )
 
 
 @pytest.mark.parametrize(
@@ -371,6 +418,7 @@ def test_refinement_can_follow_selected_earlier_candidate(scenario, provider):
         ready,
         initial,
         ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL),
+        GuideSignals(sink="sum"),
         attempt=3,
     )
     assert refined.attempt == 3
@@ -383,4 +431,13 @@ def test_repair_adapter_exposes_the_concrete_attempt_contract(method, default):
     concrete = signature(getattr(RepairEngine, method)).parameters["attempt"]
     assert public.kind == Parameter.KEYWORD_ONLY
     assert public.default == default
+    assert public == concrete
+
+
+def test_repair_adapter_exposes_the_concrete_guide_contract():
+    public = signature(RepairAdapter.refine).parameters["guide"]
+    concrete = signature(RepairEngine.refine).parameters["guide"]
+    assert public.kind == Parameter.POSITIONAL_OR_KEYWORD
+    assert public.default is None
+    assert public.annotation == "GuideSignals | None"
     assert public == concrete

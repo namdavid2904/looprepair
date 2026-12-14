@@ -12,6 +12,7 @@ from pydantic import Field, StringConstraints, ValidationError, field_validator
 from looprepair.contracts.models import (
     AnalyzeResult,
     Candidate,
+    GuideSignals,
     Scenario,
     ValidateOutcome,
     ValidateResult,
@@ -77,10 +78,14 @@ class _Patch(Record):
     @field_validator("patched_function")
     @classmethod
     def require_function(cls, value: str) -> str:
-        result = value.strip()
-        if not result or result.startswith("```") or result.endswith("```") or "\x00" in result:
+        if (
+            value.isspace()
+            or value.lstrip().startswith("```")
+            or value.rstrip().endswith("```")
+            or "\x00" in value
+        ):
             raise ValueError("candidate must contain plain function text")
-        return result
+        return value
 
 
 def _digest(*parts: str) -> str:
@@ -111,9 +116,11 @@ class RepairEngine:
         analyze: AnalyzeResult,
         prev_candidate: Candidate,
         prev_validate: ValidateResult,
+        guide: GuideSignals | None = None,
         *,
         attempt: int | None = None,
     ) -> Candidate:
+        """Refine from validation feedback with a typed handoff for future ranking."""
         feedback = _FEEDBACK.get(prev_validate.outcome)
         operation = self._operation_id(scenario, prev_candidate.attempt)
         next_attempt = prev_candidate.attempt + 1 if attempt is None else attempt
@@ -151,7 +158,7 @@ class RepairEngine:
     ) -> Candidate:
         if type(attempt) is not int or not 1 <= attempt <= self.settings.max_attempts:
             raise RepairError(Failure.ATTEMPT_LIMIT)
-        if self.settings.features.location_prediction:
+        if self.settings.features.location_prediction or self.settings.features.trace_ranking:
             raise RepairError(Failure.FEATURE_UNAVAILABLE)
         # Only the analysis readiness bit crosses this boundary. File paths and raw
         # diagnostics remain with their producers.
