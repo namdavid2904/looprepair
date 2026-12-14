@@ -1,12 +1,21 @@
-"""Turn saved validation artifacts into the evaluation table.
+"""Validation sanity table: is our validation evidence usable, and does it agree with the paper?
 
     python -m looprepair.validation.summarize runs --run-id RUN \\
         --out results/validation_summary
 
-Writes <out>.csv and <out>.md: one row per (bug, run_id), our plausible yes/no next to
-the paper's (data/paper_baseline.csv: the 27 of 53 bugs with a released
-plausible patch in upstream generated_patches/), plus totals, per-project
-counts, and an exact McNemar test on the paired paper-vs-ours outcomes.
+This is a check on the validation evidence, not the final experiment metrics:
+those come from the platform evaluation suite (PR #3), which imports the same
+validation.json records. Use this table to spot bad baselines, lab errors and
+disagreements before importing.
+
+Rows: one per (project, vul_id, run_id). A row only counts toward the totals
+and the McNemar test when it is evaluable:
+  * the unpatched PoV crashed (baseline status "crash"),
+  * the source tree was never left contaminated,
+  * the run is complete: a plausible patch was found, or every candidate got a
+    program-level outcome (no lab errors),
+  * the case is one of the 40 cases evaluated in the paper's Table 2
+    (data/table2_looprepair.csv, transcribed in PR #3's case manifest).
 """
 
 from __future__ import annotations
@@ -20,13 +29,15 @@ from pathlib import Path
 from looprepair.contracts.models import ValidateOutcome
 from looprepair.validation.artifacts import ValidationArtifacts
 
-DEFAULT_BASELINE = Path(__file__).parent / "data" / "paper_baseline.csv"
+TABLE2 = Path(__file__).parent / "data" / "table2_looprepair.csv"
+PROGRAM_OUTCOMES = {"accept", "compile_fail", "still_crashes", "timeout"}
 
 COLUMNS = [
     "project",
     "vul_id",
     "run_id",
-    "baseline_crash_confirmed",
+    "baseline_status",
+    "contaminated",
     "candidates",
     "attempts",
     "plausible",
@@ -34,21 +45,35 @@ COLUMNS = [
     *[o.value for o in ValidateOutcome],
     "compile_seconds",
     "test_seconds",
+    "paper_result",
     "paper_plausible",
+    "evaluable",
+    "excluded_reason",
     "agrees_with_paper",
 ]
 
 
-def load_baseline(path: Path = DEFAULT_BASELINE) -> dict[tuple[str, str], bool]:
+def load_table2(path: Path = TABLE2) -> dict[tuple[str, str], str]:
+    """(project, vul_id) -> none | plausible | correct (LoopRepair, 3 iterations)."""
     with open(path, newline="", encoding="utf-8") as fh:
-        return {
-            (r["project"], r["vul_id"]): r["paper_plausible"] == "yes" for r in csv.DictReader(fh)
-        }
+        return {(r["project"], r["vul_id"]): r["paper_result"] for r in csv.DictReader(fh)}
+
+
+def exclusion(row: dict, records: list[dict]) -> str:
+    if row["baseline_status"] != "crash":
+        return f"invalid_baseline:{row['baseline_status'] or 'missing'}"
+    if row["contaminated"] == "yes":
+        return "contaminated"
+    if row["plausible"] == "no" and any(r["outcome"] not in PROGRAM_OUTCOMES for r in records):
+        return "lab_error"
+    if not row["paper_result"]:
+        return "not_in_table2"
+    return ""
 
 
 def collect(
     runs_root: str | Path,
-    baseline: dict[tuple[str, str], bool],
+    table2: dict[tuple[str, str], str],
     run_ids: set[str] | None = None,
 ) -> list[dict]:
     store, rows = ValidationArtifacts(runs_root), []
@@ -60,25 +85,31 @@ def collect(
             continue
         counts = Counter(r["outcome"] for r in records)
         accepted = [r for r in records if r["outcome"] == ValidateOutcome.ACCEPT]
+        vdir = store.validation_dir(project, vul_id, run_id)
         base = store.read_json(store.baseline_path(project, vul_id, run_id)) or {}
-        paper, ours = baseline.get((project, vul_id)), bool(accepted)
-        rows.append(
-            {
-                "project": project,
-                "vul_id": vul_id,
-                "run_id": run_id,
-                "baseline_crash_confirmed": _yn(base.get("crash_confirmed")),
-                "candidates": len(records),
-                "attempts": max(r.get("attempt", 0) for r in records),
-                "plausible": _yn(ours),
-                "first_plausible_attempt": min(r["attempt"] for r in accepted) if accepted else "",
-                **{o.value: counts.get(o.value, 0) for o in ValidateOutcome},
-                "compile_seconds": round(sum(r.get("compile_seconds", 0) for r in records), 1),
-                "test_seconds": round(sum(r.get("test_seconds", 0) for r in records), 1),
-                "paper_plausible": _yn(paper),
-                "agrees_with_paper": "" if paper is None else _yn(paper == ours),
-            }
+        paper = table2.get((project, vul_id), "")
+        row = {
+            "project": project,
+            "vul_id": vul_id,
+            "run_id": run_id,
+            "baseline_status": base.get("status", ""),
+            "contaminated": _yn((vdir / "contaminated.json").exists()),
+            "candidates": len(records),
+            "attempts": max(r.get("attempt", 0) for r in records),
+            "plausible": _yn(bool(accepted)),
+            "first_plausible_attempt": min(r["attempt"] for r in accepted) if accepted else "",
+            **{o.value: counts.get(o.value, 0) for o in ValidateOutcome},
+            "compile_seconds": round(sum(r.get("compile_seconds", 0) for r in records), 1),
+            "test_seconds": round(sum(r.get("test_seconds", 0) for r in records), 1),
+            "paper_result": paper,
+            "paper_plausible": _yn(paper in ("plausible", "correct")) if paper else "",
+        }
+        row["excluded_reason"] = exclusion(row, records)
+        row["evaluable"] = _yn(not row["excluded_reason"])
+        row["agrees_with_paper"] = (
+            _yn(row["paper_plausible"] == row["plausible"]) if row["evaluable"] == "yes" else ""
         )
+        rows.append(row)
     return rows
 
 
@@ -92,75 +123,70 @@ def mcnemar_exact(b: int, c: int) -> float:
 
 
 def totals(rows: list[dict]) -> dict:
-    paired = [r for r in rows if r["paper_plausible"]]
-    b = sum(r["paper_plausible"] == "yes" and r["plausible"] == "no" for r in paired)
-    c = sum(r["paper_plausible"] == "no" and r["plausible"] == "yes" for r in paired)
+    ok = [r for r in rows if r["evaluable"] == "yes"]
+    b = sum(r["paper_plausible"] == "yes" and r["plausible"] == "no" for r in ok)
+    c = sum(r["paper_plausible"] == "no" and r["plausible"] == "yes" for r in ok)
     by_project: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    for r in rows:
+    for r in ok:
         by_project[r["project"]][0] += r["plausible"] == "yes"
         by_project[r["project"]][1] += 1
     return {
-        "bugs_run": len(rows),
-        "ours_plausible": sum(r["plausible"] == "yes" for r in rows),
-        "paper_plausible_same_bugs": sum(r["paper_plausible"] == "yes" for r in paired),
-        "agree": sum(r["agrees_with_paper"] == "yes" for r in paired),
-        "paired": len(paired),
+        "rows": len(rows),
+        "evaluable": len(ok),
+        "excluded": dict(Counter(r["excluded_reason"] for r in rows if r["excluded_reason"])),
+        "ours_plausible": sum(r["plausible"] == "yes" for r in ok),
+        "paper_plausible_same_cases": sum(r["paper_plausible"] == "yes" for r in ok),
+        "agree": sum(r["agrees_with_paper"] == "yes" for r in ok),
         "paper_yes_ours_no": b,
         "paper_no_ours_yes": c,
         "mcnemar_p": round(mcnemar_exact(b, c), 4),
-        "baseline_not_crashing": [
-            r["vul_id"] for r in rows if r["baseline_crash_confirmed"] == "no"
-        ],
         "by_project": dict(sorted(by_project.items())),
     }
 
 
 def to_markdown(rows: list[dict], t: dict) -> str:
+    excluded = ", ".join(f"{k}: {v}" for k, v in sorted(t["excluded"].items())) or "none"
     lines = [
-        "# Validation summary",
+        "# Validation check (not the final experiment metrics; see PR #3)",
         "",
-        f"- Bugs run: **{t['bugs_run']}**",
-        f"- Plausible (ours): **{t['ours_plausible']}** · "
-        f"paper on the same bugs: **{t['paper_plausible_same_bugs']}**",
-        f"- Agreement with paper: **{t['agree']}/{t['paired']}**",
+        f"- Rows: **{t['rows']}** · evaluable: **{t['evaluable']}** · excluded: {excluded}",
+        f"- Plausible (ours, evaluable): **{t['ours_plausible']}** · "
+        f"paper on the same cases: **{t['paper_plausible_same_cases']}**",
+        f"- Agreement with paper: **{t['agree']}/{t['evaluable']}**",
         f"- Disagreements: paper yes/ours no = {t['paper_yes_ours_no']}, "
         f"paper no/ours yes = {t['paper_no_ours_yes']} · exact McNemar p = {t['mcnemar_p']}",
+        "",
+        "| Project | Plausible / evaluable |",
+        "|---|---|",
     ]
-    if t["baseline_not_crashing"]:
-        lines.append(
-            "- Unpatched PoV did not crash (exclude or explain): "
-            + ", ".join(t["baseline_not_crashing"])
-        )
-    lines += ["", "| Project | Plausible / run |", "|---|---|"]
-    lines += [f"| {p} | {ok}/{n} |" for p, (ok, n) in t["by_project"].items()]
+    lines += [f"| {p} | {yes}/{n} |" for p, (yes, n) in t["by_project"].items()]
     lines += [
         "",
-        "| Project | Bug | Run | Ours | Paper | Agree | Candidates | First plausible attempt |",
+        "| Project | Bug | Run | Baseline | Ours | Paper | Agree | Excluded |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         lines.append(
-            f"| {r['project']} | {r['vul_id']} | {r['run_id']} | {r['plausible']} "
-            f"| {r['paper_plausible'] or '?'} "
-            f"| {r['agrees_with_paper'] or '?'} | {r['candidates']} "
-            f"| {r['first_plausible_attempt'] or '-'} |"
+            f"| {r['project']} | {r['vul_id']} | {r['run_id']} | {r['baseline_status'] or '?'} "
+            f"| {r['plausible']} | {r['paper_result'] or '-'} | {r['agrees_with_paper'] or '-'} "
+            f"| {r['excluded_reason'] or '-'} |"
         )
     return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Summarize validation artifacts")
+    ap = argparse.ArgumentParser(description="Validation sanity table")
     ap.add_argument("runs_root", help="runs folder (<project>/<vul_id>/<run_id>/validation/)")
     ap.add_argument(
         "--run-id",
         action="append",
-        help="only these run ids (repeatable); use one run per bug for the paper comparison",
+        help="only these run ids (repeatable); use one run per case for the paper comparison",
     )
-    ap.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
+    ap.add_argument("--table2", type=Path, default=TABLE2)
     ap.add_argument("--out", default="results/validation_summary", help="path without extension")
     args = ap.parse_args(argv)
 
-    rows = collect(args.runs_root, load_baseline(args.baseline), set(args.run_id or []))
+    rows = collect(args.runs_root, load_table2(args.table2), set(args.run_id or []))
     t = totals(rows)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -174,8 +200,8 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _yn(value: bool | None) -> str:
-    return "" if value is None else ("yes" if value else "no")
+def _yn(value: bool) -> str:
+    return "yes" if value else "no"
 
 
 if __name__ == "__main__":

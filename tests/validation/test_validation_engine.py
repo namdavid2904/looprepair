@@ -1,9 +1,10 @@
 import json
 
+import pytest
 from validation_fakes import ORIGINAL, SOURCE, FakeLab, make_scenario
 
 from looprepair.contracts.models import Candidate, ValidateOutcome
-from looprepair.validation.engine import ValidationEngine
+from looprepair.validation.engine import BaselineNotReady, ValidationEngine
 from looprepair.validation.runner import CommandResult
 
 FIX = "line 3 FIXED\n"
@@ -86,12 +87,15 @@ def test_pov_timeout(tmp_path, scenario):
     assert engine(tmp_path, lab).validate(scenario, cand()).outcome == ValidateOutcome.TIMEOUT
 
 
-def test_baseline_that_does_not_crash_is_flagged(tmp_path, scenario):
-    lab = FakeLab(pov=lambda f: CommandResult(0))
+def test_baseline_that_does_not_crash_blocks_accept(tmp_path, scenario):
+    lab = FakeLab(pov=lambda f: CommandResult(0))  # "patched" or not, the PoV never crashes
     result = engine(tmp_path, lab).validate(scenario, cand())
-    assert result.outcome == ValidateOutcome.ACCEPT
+    assert (
+        result.outcome == ValidateOutcome.ERROR and "invalid baseline (no_crash)" in result.message
+    )
     assert result.metadata["baseline_crash_confirmed"] is False
-    assert "not trustworthy" in result.message
+    assert result.metadata["applied"] is False
+    assert not any(c.startswith("cat > ") for c in lab.commands())
 
 
 def test_bad_line_range_is_compile_fail_and_nothing_touched(tmp_path, scenario):
@@ -239,3 +243,83 @@ def test_restore_exception_is_caught_and_record_written(tmp_path, scenario):
     assert "RESTORE FAILED" in result.message and "container stopped" in result.message
     record = json.loads((tmp_path / result.metadata["validation"]).read_text())
     assert record["restored"] is False
+
+
+def pov_count(lab):
+    return sum("gif2tiff ./exploit" in c for c in lab.commands())
+
+
+def test_baseline_timeout_is_not_a_confirmed_crash_and_is_retried(tmp_path, scenario):
+    lab = FakeLab(pov=lambda f: CommandResult(None, timed_out=True))
+    eng = engine(tmp_path, lab)
+    first = eng.validate(scenario, cand())
+    assert first.outcome == ValidateOutcome.ERROR and "timeout" in first.message
+    assert eng.baseline(scenario)["status"] == "timeout"
+    assert pov_count(lab) == 2  # not cached: tried again
+
+
+def test_baseline_that_cannot_run_is_an_error_not_a_crash(tmp_path, scenario):
+    lab = FakeLab(pov=lambda f: CommandResult(127, stderr="gif2tiff: not found"))
+    eng = engine(tmp_path, lab)
+    base = eng.baseline(scenario)
+    assert base["status"] == "error" and base["crash_confirmed"] is False
+    assert eng.validate(scenario, cand()).outcome == ValidateOutcome.ERROR
+
+
+def test_pov_that_cannot_run_after_patch_is_error_not_still_crashes(tmp_path, scenario):
+    lab = FakeLab(
+        pov=lambda f: (
+            CommandResult(125, stderr="docker: Error") if "FIXED" in f[SOURCE] else CommandResult(1)
+        )
+    )
+    result = engine(tmp_path, lab).validate(scenario, cand())
+    assert result.outcome == ValidateOutcome.ERROR and "did not run" in result.message
+
+
+def test_failed_restore_invalidates_result_and_blocks_next_candidates(tmp_path, scenario):
+    lab = FakeLab()
+    lab.fail_restore = True
+    eng = engine(tmp_path, lab)
+    first = eng.validate(scenario, cand())
+    assert first.outcome == ValidateOutcome.ERROR
+    assert first.metadata["outcome_before_restore_failure"] == "accept"
+    marker = eng.store.validation_dir("libtiff", "CVE-2016-3186", "run-1") / "contaminated.json"
+    assert marker.exists()
+
+    lab.fail_restore = False
+    writes = sum(c.startswith("cat > ") for c in lab.commands())
+    second = eng.validate(scenario, cand(attempt=2))
+    assert second.outcome == ValidateOutcome.ERROR and "contaminated" in second.message
+    assert sum(c.startswith("cat > ") for c in lab.commands()) == writes  # nothing applied
+    # a fresh engine (resumed process) is blocked too, through the marker file
+    assert engine(tmp_path, lab).validate(scenario, cand(attempt=2)).outcome == "error"
+
+    lab.files[SOURCE] = ORIGINAL  # someone restored /data
+    eng.clear_contamination(scenario)
+    eng.mark_rebuilt(scenario)
+    assert eng.validate(scenario, cand(attempt=3)).outcome == ValidateOutcome.ACCEPT
+
+
+def test_baseline_cache_is_keyed_by_config(tmp_path, scenario):
+    lab = FakeLab()
+    eng = engine(tmp_path, lab)
+    eng.baseline(scenario)
+    eng.baseline(scenario)
+    assert pov_count(lab) == 1  # same config: cached
+
+    other = ValidationEngine(lab, runs_root=str(tmp_path), config_fingerprint="ablation-no-rank")
+    with pytest.raises(BaselineNotReady):  # different config: no reuse, needs its own build
+        other.baseline(scenario)
+    other.mark_rebuilt(scenario)
+    assert other.baseline(scenario)["status"] == "crash" and pov_count(lab) == 2
+
+
+def test_prepare_matches_upstream_rebuild(tmp_path, scenario):
+    lab = FakeLab()
+    eng = engine(tmp_path, lab, rebuilt=False)
+    eng.prepare(scenario)
+    eng.prepare(scenario, prebuild=True)
+    full = [c for c in lab.commands() if c.startswith("make clean")]
+    assert full[0] == "make clean; make -j4"  # upstream rebuild(clean=True, prebuild=False)
+    assert full[1] == "make clean; ./configure && make -j4"
+    assert eng.needs_full_rebuild(scenario) is True  # bug.json sets sanitizerflags

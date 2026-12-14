@@ -3,7 +3,7 @@
     python -m looprepair.validation.replay_paper_patch \\
         --upstream ../upstream-looprepair libtiff CVE-2016-3186
 
-For one bug (or --all 27 bugs with a released patch) this:
+For one bug (or --all: the 27 Table 2 cases with a released patch) this:
   1. rebuilds the unpatched program and runs its PoV -> should CRASH
   2. validates the paper's plausible patch           -> should be ACCEPT
 Results go to runs_paper_replay/ (kept apart from runs/ so paper patches are
@@ -24,7 +24,7 @@ from pathlib import Path
 from looprepair.contracts.models import Candidate, Scenario, ValidateOutcome
 from looprepair.validation.engine import ValidationEngine
 from looprepair.validation.runner import DockerRunner
-from looprepair.validation.summarize import DEFAULT_BASELINE
+from looprepair.validation.summarize import TABLE2
 
 PATCH_NAME = re.compile(r"^(?P<stem>.+)_(?P<line>\d+)_(?P<id>\d+)\.txt$")
 EXTENSIONS = (".c", ".cc", ".cpp")
@@ -88,9 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.all:
-        with open(DEFAULT_BASELINE, newline="", encoding="utf-8") as fh:
+        with open(TABLE2, newline="", encoding="utf-8") as fh:
             rows = csv.DictReader(fh)
-            bugs = [(r["project"], r["vul_id"]) for r in rows if r["paper_plausible"] == "yes"]
+            bugs = [(r["project"], r["vul_id"]) for r in rows if r["paper_patch_file"]]
     elif args.project and args.vul_id:
         bugs = [(args.project, args.vul_id)]
     else:

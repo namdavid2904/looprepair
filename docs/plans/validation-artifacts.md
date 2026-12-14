@@ -10,4 +10,4 @@
 | B | Paper patch for libtiff/CVE-2016-3186 replays as `accept` and its unpatched PoV crashes | needs lab run |
 | C | `--all`: the 27 released paper patches replay as `accept`, or each miss is explained | needs lab run |
 | D | Called from Batuhan's `LabAdapter.validate` / Nam's runner | with Nam, Batuhan |
-| E | `summarize.py` output used for Evaluation (ours vs paper, McNemar) | after runs |
+| E | `summarize.py` sanity table checked before importing into PR #3 (final metrics live there) | after runs |

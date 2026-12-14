@@ -24,6 +24,9 @@ from looprepair.contracts.models import ValidateOutcome
 from looprepair.validation.runner import CommandResult
 
 SANITIZER_ERROR_STRINGS = ("AddressSanitizer", "runtime error")
+# docker exec / bash codes for "could not run at all", not program behaviour:
+# 125 docker failed, 126 not executable, 127 command not found
+LAB_FAILURE_EXIT_CODES = (125, 126, 127)
 
 
 class CrashTestFailure(StrEnum):
@@ -73,6 +76,26 @@ def judge_crash_test(
         failure = failure or CrashTestFailure.SANITIZER_ERROR
 
     return CrashTestOutcome(name, failure is None, result.duration, result.returncode, failure)
+
+
+def lab_failure(result: CommandResult) -> str | None:
+    """Why a command result says nothing about the program, or None if it is usable."""
+    if result.timed_out:
+        return None  # a timeout is a real (if inconclusive) program outcome
+    if result.returncode is None:
+        return "no exit code (lab did not answer)"
+    if result.returncode in LAB_FAILURE_EXIT_CODES:
+        return f"exit {result.returncode}: PoV could not be started"
+    return None
+
+
+def baseline_status(result: CommandResult, test: CrashTestOutcome) -> str:
+    """crash | no_crash | timeout | error. Only "crash" confirms the vulnerability."""
+    if lab_failure(result):
+        return "error"
+    if test.failure is CrashTestFailure.TIMEOUT:
+        return "timeout"
+    return "no_crash" if test.passed else "crash"
 
 
 def outcome_from_test(test: CrashTestOutcome) -> ValidateOutcome:

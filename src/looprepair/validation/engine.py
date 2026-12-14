@@ -36,7 +36,9 @@ from looprepair.validation.artifacts import ValidationArtifacts
 from looprepair.validation.bug import BugSpec
 from looprepair.validation.oracle import (
     CrashTestOutcome,
+    baseline_status,
     judge_crash_test,
+    lab_failure,
     outcome_from_test,
 )
 from looprepair.validation.runner import CommandResult, DockerRunner, Runner
@@ -54,6 +56,14 @@ class BaselineNotReady(RuntimeError):
     """baseline() was asked to run the PoV on a build that may still be patched."""
 
 
+class InvalidBaseline(RuntimeError):
+    """The unpatched PoV did not crash (or could not be run): no evidence is valid."""
+
+
+class Contaminated(RuntimeError):
+    """A previous restore failed, so the source tree may still hold a patch."""
+
+
 class ValidationEngine:
     def __init__(
         self,
@@ -63,15 +73,19 @@ class ValidationEngine:
         build_timeout_seconds: int = 900,
         test_timeout_seconds: int = 30,  # upstream exec.sh TEST_TIME_LIMIT default
         strict_sanitizer: bool = False,
+        config_fingerprint: str | None = None,
     ) -> None:
         self.runner = runner or DockerRunner()
         self.store = ValidationArtifacts(runs_root)
         self.build_timeout = build_timeout_seconds
         self.test_timeout = test_timeout_seconds
         self.strict = strict_sanitizer
+        self.config_fingerprint = config_fingerprint  # e.g. RunReport.config_fingerprint
         self._bugs: dict[str, BugSpec] = {}
         # bug.json paths whose binary is known to be a clean, unpatched build
         self._clean_build: set[str] = set()
+        # bug.json paths whose source tree failed to restore: no more candidates
+        self._contaminated: set[str] = set()
 
     # ------------------------------------------------------------------ bug info
     def bug(self, scenario: Scenario) -> BugSpec:
@@ -81,11 +95,22 @@ class ValidationEngine:
             self._bugs[key] = BugSpec.from_json_text(text, key)
         return self._bugs[key]
 
-    def prepare(self, scenario: Scenario) -> CommandResult:
-        """Clean full rebuild, as upstream does once before validating a bug."""
+    def needs_full_rebuild(self, scenario: Scenario) -> bool:
+        """Upstream Scenario.validate() rebuilds first when either flag is set."""
         bug = self.bug(scenario)
+        return bool(bug.sanitizer_flags or bug.rebuild_for_validation)
+
+    def prepare(self, scenario: Scenario, *, prebuild: bool = False) -> CommandResult:
+        """Clean full rebuild, as upstream does once before validating a bug.
+
+        Matches upstream rebuild(clean=True, prebuild=False): a failing clean is
+        ignored, and the prebuild (configure) step only runs when asked, because
+        upstream runs it during setup/analysis, not before validation.
+        """
+        bug = self.bug(scenario)
+        steps = f"{bug.prebuild_command} && " if prebuild else ""
         result = self.runner.run(
-            f"{bug.clean_command}; {bug.build_command}",
+            f"{bug.clean_command}; {steps}{bug.build_command}",
             cwd=bug.build_directory,
             env=bug.build_env(),
             timeout_seconds=self.build_timeout,
@@ -101,31 +126,79 @@ class ValidationEngine:
         """
         self._clean_build.add(str(scenario.bug_json))
 
+    def fingerprint(self, scenario: Scenario) -> str:
+        """Everything that decides a baseline result; a cached baseline is reused only
+        when it matches, so different configs or ablation runs never share one."""
+        bug = self.bug(scenario)
+        settings = {
+            "bug_json_sha256": hashlib.sha256(
+                self._read(str(scenario.bug_json)).encode()
+            ).hexdigest(),
+            "crash_command": bug.crash_command,
+            "build_env": bug.build_env(),
+            "test_env": bug.test_env(),
+            "build_timeout": self.build_timeout,
+            "test_timeout": self.test_timeout,
+            "strict_sanitizer": self.strict,
+            "policy": VALIDATION_POLICY,
+            "config_fingerprint": self.config_fingerprint,
+        }
+        return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+
     def baseline(self, scenario: Scenario, *, refresh: bool = False) -> dict[str, Any]:
-        """Run the PoV on the unpatched build once per run; it must FAIL.
+        """Run the PoV on the unpatched build once per run; it must crash.
+
+        status is crash | no_crash | timeout | error, and only "crash" confirms
+        the vulnerability. Timeouts and lab errors are never cached, so the next
+        call tries again.
 
         Needs a clean build first (prepare() or mark_rebuilt()): validate()
         restores the source but does not rebuild, so after a candidate the
         binary may still be patched. The result is cached per run in
-        runs/<p>/<v>/<run_id>/validation/baseline.json, so resumed runs reuse it.
+        runs/<p>/<v>/<run_id>/validation/baseline.json together with the config
+        fingerprint, and reused only when the fingerprint matches.
         """
         path = self.store.baseline_path(scenario.project, scenario.vul_id, scenario.run_id)
+        fingerprint = self.fingerprint(scenario)
         cached = None if refresh else self.store.read_json(path)
-        if cached is not None:
+        if (
+            cached is not None
+            and cached.get("fingerprint") == fingerprint
+            and cached.get("status") in ("crash", "no_crash")
+        ):
             return cached
         if str(scenario.bug_json) not in self._clean_build:
             raise BaselineNotReady(
                 "no clean build for this bug: call prepare(), or mark_rebuilt() after "
                 "lab.rebuild(), before the first baseline/validate of a run"
             )
-        test = self._crash_test(self.bug(scenario), name="baseline")
+        test, pov = self._crash_test_with_output(self.bug(scenario))
+        test.name = "baseline"
+        status = baseline_status(pov, test)
         record = {
-            "crash_confirmed": not test.passed,
+            "status": status,
+            "crash_confirmed": status == "crash",
+            "fingerprint": fingerprint,
             "test": test.to_dict(),
+            "lab_failure": lab_failure(pov),
             "checked_at": datetime.now(UTC).isoformat(),
         }
         self.store.write_json(path, record)
         return record
+
+    # -------------------------------------------------------------- contamination
+    def is_contaminated(self, scenario: Scenario) -> bool:
+        return str(scenario.bug_json) in self._contaminated or self._marker(scenario).exists()
+
+    def clear_contamination(self, scenario: Scenario) -> None:
+        """Call after restoring /data from /data_bak. A clean rebuild is still needed."""
+        self._contaminated.discard(str(scenario.bug_json))
+        self._marker(scenario).unlink(missing_ok=True)
+        self._clean_build.discard(str(scenario.bug_json))
+
+    def _marker(self, scenario: Scenario) -> Path:
+        run = self.store.validation_dir(scenario.project, scenario.vul_id, scenario.run_id)
+        return run / "contaminated.json"
 
     # ------------------------------------------------------------------ validate
     def validate(self, scenario: Scenario, candidate: Candidate) -> ValidateResult:
@@ -154,24 +227,39 @@ class ValidationEngine:
         except CandidateError as exc:
             # upstream counts a patch that cannot be applied as a compile failure
             outcome, message = ValidateOutcome.COMPILE_FAIL, f"not applied: {exc}"
+        except (InvalidBaseline, Contaminated, BaselineNotReady) as exc:
+            outcome, message = ValidateOutcome.ERROR, str(exc)
         except Exception as exc:  # lab problem: report it, never hide it
             outcome, message = ValidateOutcome.ERROR, f"{type(exc).__name__}: {exc}"
         finally:
             if meta["applied"]:
                 target, backup = state["target"], state["backup"]
                 try:
+                    q_backup, q_target = shlex.quote(backup), shlex.quote(target)
                     restore = self.runner.run(
-                        f"cp {shlex.quote(backup)} {shlex.quote(target)}"
-                        f" && rm -f {shlex.quote(backup)}"
+                        f"cp {q_backup} {q_target} && cmp -s {q_backup} {q_target}"
+                        f" && rm -f {q_backup}"
                     )
                     meta["restored"] = restore.returncode == 0
                 except Exception as exc:  # container died mid-run: still write the record
                     meta["restored"] = False
                     state["restore_error"] = f"{type(exc).__name__}: {exc}"
         if not meta["restored"]:
-            message += " | RESTORE FAILED: source tree is dirty, restore /data from /data_bak"
+            # The result cannot be trusted and later candidates would build on a
+            # patched tree: invalidate this one and block the bug until cleaned up.
+            meta["outcome_before_restore_failure"] = outcome.value
+            outcome = ValidateOutcome.ERROR
+            message += (
+                " | RESTORE FAILED: source tree is dirty. Restore /data from /data_bak, "
+                "then call clear_contamination() and rebuild before more candidates"
+            )
             if state.get("restore_error"):
                 message += f" ({state['restore_error']})"
+            self._contaminated.add(str(scenario.bug_json))
+            self.store.write_json(
+                self._marker(scenario),
+                {"file": state.get("target"), "candidate_id": cid, "attempt": candidate.attempt},
+            )
 
         for key, text in state["logs"].items():
             meta[key] = self.store.write_text(cand_dir / f"{key[:-4]}.log", text)
@@ -190,8 +278,21 @@ class ValidationEngine:
         state: dict,
         cand_dir: Path,
     ) -> tuple[ValidateOutcome, str]:
+        if self.is_contaminated(scenario):
+            raise Contaminated(
+                "source tree is contaminated by an earlier failed restore; restore /data, "
+                "call clear_contamination() and rebuild first"
+            )
         bug = self.bug(scenario)
-        meta["baseline_crash_confirmed"] = bool(self.baseline(scenario)["crash_confirmed"])
+        base = self.baseline(scenario)
+        meta["baseline_status"] = base["status"]
+        meta["validation_fingerprint"] = base["fingerprint"]
+        meta["baseline_crash_confirmed"] = base["status"] == "crash"
+        if base["status"] != "crash":
+            raise InvalidBaseline(
+                f"invalid baseline ({base['status']}): the unpatched PoV must crash before "
+                "a candidate can be judged"
+            )
         target = self._resolve(bug, candidate.metadata.get("file"))
         meta["file"] = target
         original = self._read(target)
@@ -241,9 +342,11 @@ class ValidationEngine:
         meta["tests"] = [test.to_dict()]
         meta["all_original_povs_passed"] = test.passed
         state["logs"]["pov_log"] = _log(bug.crash_command, pov)
+        problem = lab_failure(pov)
+        if problem:
+            meta["all_original_povs_passed"] = False
+            return ValidateOutcome.ERROR, f"PoV did not run: {problem}"
         message = "PoV no longer crashes" if test.passed else f"PoV failed: {test.failure.value}"
-        if not meta["baseline_crash_confirmed"]:
-            message += " | WARNING: unpatched PoV does not crash, result not trustworthy"
         return outcome_from_test(test), message
 
     # ------------------------------------------------------------------ helpers
@@ -307,11 +410,6 @@ class ValidationEngine:
             strict=self.strict,
         )
         return test, pov
-
-    def _crash_test(self, bug: BugSpec, name: str) -> CrashTestOutcome:
-        test, _ = self._crash_test_with_output(bug)
-        test.name = name
-        return test
 
     def _read(self, path: str) -> str:
         res = self.runner.run(f"cat {shlex.quote(path)}")

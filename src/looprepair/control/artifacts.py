@@ -21,9 +21,7 @@ from looprepair.control.errors import ArtifactError
 T = TypeVar("T", bound=BaseModel)
 
 
-def analysis_cache_key(
-    project: str, vul_id: str, source_hash: str, config_fingerprint: str
-) -> str:
+def analysis_cache_key(project: str, vul_id: str, source_hash: str, config_fingerprint: str) -> str:
     project = assert_artifact_id(project, field_name="project")
     vul_id = assert_artifact_id(vul_id, field_name="vul_id")
     raw = f"{project}|{vul_id}|{source_hash}|{config_fingerprint}"
@@ -70,9 +68,7 @@ class ArtifactStore:
         except Exception as exc:  # noqa: BLE001 — wrap as ArtifactError
             raise ArtifactError(f"corrupt checkpoint: {path}") from exc
 
-    def save_analyze(
-        self, project: str, vul_id: str, run_id: str, result: AnalyzeResult
-    ) -> Path:
+    def save_analyze(self, project: str, vul_id: str, run_id: str, result: AnalyzeResult) -> Path:
         path = self.run_dir(project, vul_id, run_id) / "analyze.json"
         self._atomic_write_text(path, result.model_dump_json())
         return path
@@ -85,22 +81,13 @@ class ArtifactStore:
             self.run_dir(project, vul_id, run_id) / "analyze.json", AnalyzeResult
         )
 
-    def save_candidate(
-        self, project: str, vul_id: str, run_id: str, candidate: Candidate
-    ) -> Path:
-        path = (
-            self.run_dir(project, vul_id, run_id)
-            / f"candidate_attempt_{candidate.attempt}.json"
-        )
+    def save_candidate(self, project: str, vul_id: str, run_id: str, candidate: Candidate) -> Path:
+        path = self.run_dir(project, vul_id, run_id) / f"candidate_attempt_{candidate.attempt}.json"
         self._atomic_write_text(path, candidate.model_dump_json())
         return path
 
-    def load_candidate(
-        self, project: str, vul_id: str, run_id: str, attempt: int
-    ) -> Candidate:
-        path = (
-            self.run_dir(project, vul_id, run_id) / f"candidate_attempt_{attempt}.json"
-        )
+    def load_candidate(self, project: str, vul_id: str, run_id: str, attempt: int) -> Candidate:
+        path = self.run_dir(project, vul_id, run_id) / f"candidate_attempt_{attempt}.json"
         return self._read_model(path, Candidate)
 
     def save_validate(
@@ -111,35 +98,23 @@ class ArtifactStore:
         attempt: int,
         result: ValidateResult,
     ) -> Path:
-        path = (
-            self.run_dir(project, vul_id, run_id) / f"validate_attempt_{attempt}.json"
-        )
+        path = self.run_dir(project, vul_id, run_id) / f"validate_attempt_{attempt}.json"
         self._atomic_write_text(path, result.model_dump_json())
         return path
 
-    def load_validate(
-        self, project: str, vul_id: str, run_id: str, attempt: int
-    ) -> ValidateResult:
-        path = (
-            self.run_dir(project, vul_id, run_id) / f"validate_attempt_{attempt}.json"
-        )
+    def load_validate(self, project: str, vul_id: str, run_id: str, attempt: int) -> ValidateResult:
+        path = self.run_dir(project, vul_id, run_id) / f"validate_attempt_{attempt}.json"
         return self._read_model(path, ValidateResult)
 
-    def save_report(
-        self, project: str, vul_id: str, run_id: str, report: RunReport
-    ) -> Path:
+    def save_report(self, project: str, vul_id: str, run_id: str, report: RunReport) -> Path:
         path = self.run_dir(project, vul_id, run_id) / "report.json"
         self._atomic_write_text(path, report.model_dump_json())
         return path
 
     def load_report(self, project: str, vul_id: str, run_id: str) -> RunReport:
-        return self._read_model(
-            self.run_dir(project, vul_id, run_id) / "report.json", RunReport
-        )
+        return self._read_model(self.run_dir(project, vul_id, run_id) / "report.json", RunReport)
 
-    def save_cache_key(
-        self, project: str, vul_id: str, run_id: str, key: str
-    ) -> Path:
+    def save_cache_key(self, project: str, vul_id: str, run_id: str, key: str) -> Path:
         path = self.run_dir(project, vul_id, run_id) / "cache_key.txt"
         self._atomic_write_text(path, key)
         return path
@@ -150,9 +125,7 @@ class ArtifactStore:
             raise ArtifactError(f"missing checkpoint: {path}")
         return path.read_text(encoding="utf-8").strip()
 
-    def cache_key_matches(
-        self, project: str, vul_id: str, run_id: str, key: str
-    ) -> bool:
+    def cache_key_matches(self, project: str, vul_id: str, run_id: str, key: str) -> bool:
         try:
             return self.load_cache_key(project, vul_id, run_id) == key
         except ArtifactError:
