@@ -19,8 +19,8 @@ from looprepair.contracts.models import (
 from looprepair.repair.provider import (
     CompletionRequest,
     Failure,
-    Identifier,
     Limit,
+    MockProvider,
     ModelProvider,
     Record,
     RepairError,
@@ -67,7 +67,6 @@ class Features(Record):
 
 
 class EngineSettings(Record):
-    run_id: Identifier
     max_attempts: Limit = 3
     features: Features = Field(default_factory=Features)
 
@@ -101,8 +100,10 @@ class RepairEngine:
         self.provider = provider
         self._approved_input = approved_input
 
-    def generate(self, scenario: Scenario, analyze: AnalyzeResult) -> Candidate:
-        return self._make_candidate(scenario, analyze, phase="generate", attempt=1)
+    def generate(
+        self, scenario: Scenario, analyze: AnalyzeResult, *, attempt: int = 1
+    ) -> Candidate:
+        return self._make_candidate(scenario, analyze, phase="generate", attempt=attempt)
 
     def refine(
         self,
@@ -110,24 +111,33 @@ class RepairEngine:
         analyze: AnalyzeResult,
         prev_candidate: Candidate,
         prev_validate: ValidateResult,
+        *,
+        attempt: int | None = None,
     ) -> Candidate:
         feedback = _FEEDBACK.get(prev_validate.outcome)
         operation = self._operation_id(scenario, prev_candidate.attempt)
-        if feedback is None or prev_candidate.metadata.get("candidate_id") != _digest(
-            operation, prev_candidate.patched_function
+        next_attempt = prev_candidate.attempt + 1 if attempt is None else attempt
+        if (
+            feedback is None
+            or prev_candidate.metadata.get("scenario_run_id") != scenario.run_id
+            or prev_candidate.metadata.get("operation_id") != operation
+            or prev_candidate.metadata.get("candidate_id")
+            != _digest(operation, prev_candidate.patched_function)
+            or type(next_attempt) is not int
+            or next_attempt <= prev_candidate.attempt
         ):
             raise RepairError(Failure.INVALID_REFINEMENT)
         return self._make_candidate(
             scenario,
             analyze,
             phase="refine",
-            attempt=prev_candidate.attempt + 1,
+            attempt=next_attempt,
             feedback=feedback,
             previous=prev_candidate,
         )
 
     def _operation_id(self, scenario: Scenario, attempt: int) -> str:
-        return _digest(self.settings.run_id, scenario.project, scenario.vul_id, str(attempt))
+        return _digest(scenario.run_id, scenario.project, scenario.vul_id, str(attempt))
 
     def _make_candidate(
         self,
@@ -139,7 +149,7 @@ class RepairEngine:
         feedback: str | None = None,
         previous: Candidate | None = None,
     ) -> Candidate:
-        if attempt > self.settings.max_attempts:
+        if type(attempt) is not int or not 1 <= attempt <= self.settings.max_attempts:
             raise RepairError(Failure.ATTEMPT_LIMIT)
         if self.settings.features.location_prediction:
             raise RepairError(Failure.FEATURE_UNAVAILABLE)
@@ -153,6 +163,17 @@ class RepairEngine:
             raise RepairError(Failure.CONTEXT_UNAVAILABLE) from None
         if not isinstance(approved, RepairInput):
             raise RepairError(Failure.CONTEXT_UNAVAILABLE)
+        first, filename = approved.first_line, approved.source_file
+        if first is None or filename is None:
+            if (
+                first is not None
+                or filename is not None
+                or not isinstance(self.provider, MockProvider)
+            ):
+                raise RepairError(Failure.CONTEXT_UNAVAILABLE)
+        # Use physical LF-delimited source lines, as the validation engine does.
+        line_count = approved.source.count("\n") + int(not approved.source.endswith("\n"))
+        last = first + line_count - 1 if first is not None else None
         context_id = _digest(
             approved.source,
             approved.expected_behavior,
@@ -168,6 +189,8 @@ class RepairEngine:
             if (
                 previous.metadata.get("context_id") != context_id
                 or previous.metadata.get("requested_features") != requested_features
+                or (previous.start_line, previous.end_line, previous.metadata.get("file"))
+                != (first, last, filename)
             ):
                 raise RepairError(Failure.INVALID_REFINEMENT)
             payload.update(
@@ -183,30 +206,36 @@ class RepairEngine:
             )
         except ValidationError:
             raise RepairError(Failure.CONTEXT_UNAVAILABLE) from None
-        completion = self.provider.complete(request)
+        try:
+            completion = self.provider.complete(request)
+        except RepairError as error:
+            error.attempt = attempt
+            error.operation_id = operation
+            raise
         try:
             patch = _Patch.model_validate_json(completion.text).patched_function
         except ValidationError:
-            raise RepairError(Failure.INVALID_CANDIDATE, completion.usage) from None
+            raise RepairError(
+                Failure.INVALID_CANDIDATE,
+                completion.usage,
+                attempt=attempt,
+                operation_id=operation,
+            ) from None
         return Candidate(
             patched_function=patch,
-            start_line=approved.first_line,
-            end_line=(
-                approved.first_line + len(approved.source.splitlines()) - 1
-                if approved.first_line is not None
-                else None
-            ),
+            start_line=first,
+            end_line=last,
             attempt=attempt,
             metadata={
                 "candidate_id": _digest(operation, patch),
                 "operation_id": operation,
-                "repair_run_id": self.settings.run_id,
+                "scenario_run_id": scenario.run_id,
                 "context_id": context_id,
                 "method": _METHOD,
                 "phase": phase,
                 "requested_features": requested_features,
                 "effective_features": {"location_prediction": False, "trace_ranking": None},
                 "usage": completion.usage.model_dump(mode="json"),
-                **({"file": approved.source_file} if approved.source_file else {}),
+                **({"file": filename} if filename else {}),
             },
         )

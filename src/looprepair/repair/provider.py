@@ -60,12 +60,16 @@ class RepairError(Exception):
         *,
         http_status: int | None = None,
         provider_code: str | None = None,
+        attempt: int | None = None,
+        operation_id: str | None = None,
     ):
         super().__init__(category.value)
         self.category = category
         self.usage = usage
         self.http_status = http_status
         self.provider_code = provider_code
+        self.attempt = attempt
+        self.operation_id = operation_id
 
 
 class CompletionRequest(Record):

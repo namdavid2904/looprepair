@@ -46,6 +46,7 @@ class RecordingProvider:
 def scenario(tmp_path: Path) -> Scenario:
     return Scenario(
         project="example",
+        run_id="repair-fixture",
         vul_id="arithmetic-regression",
         bug_json=tmp_path / "never-read-benchmark.json",
         work_dir=tmp_path / "sample",
@@ -80,14 +81,14 @@ def test_repair_protocol_and_candidate_serialization(scenario, provider):
             ),
         )
 
-    adapter = RepairEngine(EngineSettings(run_id="campaign-smoke"), provider, approved)
+    adapter = RepairEngine(EngineSettings(), provider, approved)
     candidate = generate(adapter)
     assert Candidate.model_validate_json(candidate.model_dump_json()) == candidate
     assert candidate.patched_function == _PATCH
     assert (candidate.start_line, candidate.end_line, candidate.attempt) == (8, 10, 1)
     assert len(candidate.metadata["candidate_id"]) == 64
     assert candidate.metadata["phase"] == "generate"
-    assert candidate.metadata["repair_run_id"] == "campaign-smoke"
+    assert candidate.metadata["scenario_run_id"] == scenario.run_id
     assert candidate.metadata["file"] == "src/total.c"
     assert candidate.metadata["usage"]["origin"] == "mock"
     assert candidate.metadata["usage"]["requests"] == 0
@@ -105,7 +106,7 @@ def test_repair_protocol_and_candidate_serialization(scenario, provider):
 
 
 def test_refine_uses_only_normalized_validation_feedback(scenario, provider):
-    engine = RepairEngine(EngineSettings(run_id="example"), provider, approved)
+    engine = RepairEngine(EngineSettings(), provider, approved)
     first = engine.generate(scenario, AnalyzeResult(ok=True))
     result = engine.refine(
         scenario,
@@ -135,7 +136,7 @@ def test_refine_uses_only_normalized_validation_feedback(scenario, provider):
     ],
 )
 def test_reject_refinement_after_terminal_validation(scenario, provider, outcome):
-    engine = RepairEngine(EngineSettings(run_id="example"), provider, approved)
+    engine = RepairEngine(EngineSettings(), provider, approved)
     first = engine.generate(scenario, AnalyzeResult(ok=True))
     with pytest.raises(RepairError) as error:
         engine.refine(scenario, AnalyzeResult(ok=True), first, ValidateResult(outcome=outcome))
@@ -144,15 +145,20 @@ def test_reject_refinement_after_terminal_validation(scenario, provider, outcome
 
 
 def test_attempt_limit_and_candidate_lineage(scenario, provider):
-    engine = RepairEngine(EngineSettings(run_id="example", max_attempts=1), provider, approved)
+    engine = RepairEngine(EngineSettings(max_attempts=1), provider, approved)
     first = engine.generate(scenario, AnalyzeResult(ok=True))
     failed = ValidateResult(outcome=ValidateOutcome.STILL_CRASHES)
     with pytest.raises(RepairError) as capped:
         engine.refine(scenario, AnalyzeResult(ok=True), first, failed)
     assert capped.value.category == Failure.ATTEMPT_LIMIT
-    other = RepairEngine(EngineSettings(run_id="other-case-slot"), provider, approved)
+    other = RepairEngine(EngineSettings(), provider, approved)
     with pytest.raises(RepairError) as mismatch:
-        other.refine(scenario, AnalyzeResult(ok=True), first, failed)
+        other.refine(
+            scenario.model_copy(update={"run_id": "other-case-slot"}),
+            AnalyzeResult(ok=True),
+            first,
+            failed,
+        )
     assert mismatch.value.category == Failure.INVALID_REFINEMENT
     tampered = first.model_copy(update={"patched_function": _SOURCE})
     with pytest.raises(RepairError) as edited:
@@ -162,14 +168,17 @@ def test_attempt_limit_and_candidate_lineage(scenario, provider):
 
 
 def test_refinement_rejects_changed_approved_context(scenario, provider):
-    settings = EngineSettings(run_id="approved-context")
+    settings = EngineSettings()
     engine = RepairEngine(settings, provider, approved)
     first = engine.generate(scenario, AnalyzeResult(ok=True))
     modified = RepairEngine(
         settings,
         provider,
         lambda *_: RepairInput(
-            source=_SOURCE, expected_behavior="Use the sample inputs without rounding."
+            source=_SOURCE,
+            expected_behavior="Use the sample inputs without rounding.",
+            source_file="src/total.c",
+            first_line=8,
         ),
     )
     with pytest.raises(RepairError) as error:
@@ -189,7 +198,6 @@ def test_refinement_rejects_changed_approved_context(scenario, provider):
 def test_requested_and_effective_flags_are_distinct(scenario, provider, location, ranking):
     engine = RepairEngine(
         EngineSettings(
-            run_id="ablation",
             features=Features(location_prediction=location, trace_ranking=ranking),
         ),
         provider,
@@ -213,7 +221,7 @@ def test_requested_and_effective_flags_are_distinct(scenario, provider, location
 
 
 def test_missing_context_has_no_provider_side_effect(scenario, provider):
-    engine = RepairEngine(EngineSettings(run_id="gap"), provider, approved)
+    engine = RepairEngine(EngineSettings(), provider, approved)
     for context, analysis in (
         (scenario, AnalyzeResult(ok=False, skip_reason="private marker")),
         (scenario.model_copy(update={"vul_id": "unknown"}), AnalyzeResult(ok=True)),
@@ -229,7 +237,7 @@ def test_resolver_failure_does_not_disclose_diagnostics(scenario, provider):
     def unavailable(*_):
         raise OSError("private resolver detail")
 
-    engine = RepairEngine(EngineSettings(run_id="failed-resolution"), provider, unavailable)
+    engine = RepairEngine(EngineSettings(), provider, unavailable)
     with pytest.raises(RepairError) as error:
         engine.generate(scenario, AnalyzeResult(ok=True))
     assert error.value.category == Failure.CONTEXT_UNAVAILABLE
@@ -247,7 +255,7 @@ def test_resolver_failure_does_not_disclose_diagnostics(scenario, provider):
     ],
 )
 def test_malformed_candidate_is_redacted(scenario, response):
-    engine = RepairEngine(EngineSettings(run_id="bad-output"), MockProvider(response), approved)
+    engine = RepairEngine(EngineSettings(), MockProvider(response), approved)
     with pytest.raises(RepairError) as error:
         engine.generate(scenario, AnalyzeResult(ok=True))
     assert error.value.category == Failure.INVALID_CANDIDATE
@@ -258,10 +266,9 @@ def test_malformed_candidate_is_redacted(scenario, response):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"run_id": "../unsafe"},
-        {"run_id": "test", "max_attempts": 0},
-        {"run_id": "test", "features": {"location_prediction": "true"}},
-        {"run_id": "test", "unknown": "value"},
+        {"max_attempts": 0},
+        {"features": {"location_prediction": "true"}},
+        {"unknown": "value"},
     ],
 )
 def test_invalid_engine_config(kwargs):
@@ -273,3 +280,97 @@ def test_invalid_engine_config(kwargs):
 def test_approved_source_file_stays_relative(path):
     with pytest.raises(ValidationError):
         RepairInput(source=_SOURCE, expected_behavior="Add the operands.", source_file=path)
+
+
+@pytest.mark.parametrize("coords", [{}, {"first_line": 8}, {"source_file": "src/sum.c"}])
+def test_provider_requires_complete_source_location(scenario, provider, coords):
+    engine = RepairEngine(
+        EngineSettings(),
+        provider,
+        lambda *_: RepairInput(
+            source=_SOURCE,
+            expected_behavior="Add the terms.",
+            **coords,
+        ),
+    )
+    with pytest.raises(RepairError) as error:
+        engine.generate(scenario, AnalyzeResult(ok=True))
+    assert error.value.category == Failure.CONTEXT_UNAVAILABLE
+    assert not provider.calls
+
+
+def test_deterministic_mock_allows_no_source_location(scenario):
+    engine = RepairEngine(
+        EngineSettings(),
+        MockProvider(json.dumps({"patched_function": _PATCH})),
+        lambda *_: RepairInput(source=_SOURCE, expected_behavior="Add the terms."),
+    )
+    candidate = engine.generate(scenario, AnalyzeResult(ok=True))
+    assert candidate.start_line is None and candidate.end_line is None
+    assert "file" not in candidate.metadata
+
+
+def test_operation_ids_use_scoped_scenario_and_checkpointed_attempt(scenario, provider):
+    engine = RepairEngine(
+        EngineSettings(), provider, lambda *_: approved("example", "arithmetic-regression")
+    )
+    first = engine.generate(scenario, AnalyzeResult(ok=True))
+    restored = Scenario.model_validate_json(scenario.model_dump_json())
+    assert first == engine.generate(restored, AnalyzeResult(ok=True))
+    other_case = engine.generate(
+        scenario.model_copy(update={"vul_id": "other"}),
+        AnalyzeResult(ok=True),
+    )
+    assert first.metadata["operation_id"] != other_case.metadata["operation_id"]
+    other_attempt = engine.generate(scenario, AnalyzeResult(ok=True), attempt=2)
+    assert other_attempt.metadata["operation_id"] != first.metadata["operation_id"]
+    assert other_attempt.attempt == 2
+    with pytest.raises(RepairError) as error:
+        engine.generate(scenario, AnalyzeResult(ok=True), attempt=4)
+    assert error.value.category == Failure.ATTEMPT_LIMIT
+
+
+def test_refine_rejects_inconsistent_candidate_range(scenario, provider):
+    engine = RepairEngine(EngineSettings(), provider, approved)
+    candidate = engine.generate(scenario, AnalyzeResult(ok=True))
+    edited = candidate.model_copy(update={"end_line": candidate.end_line + 1})
+    with pytest.raises(RepairError) as error:
+        engine.refine(
+            scenario,
+            AnalyzeResult(ok=True),
+            edited,
+            ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL),
+        )
+    assert error.value.category == Failure.INVALID_REFINEMENT
+    assert len(provider.calls) == 1
+
+
+def test_candidate_range_uses_physical_lines(scenario, provider):
+    engine = RepairEngine(
+        EngineSettings(),
+        provider,
+        lambda *_: RepairInput(
+            source="int total(int a, int b) {\f return a - b; }\r\n",
+            expected_behavior="Add the terms.",
+            first_line=8,
+            source_file="src/total.c",
+        ),
+    )
+    candidate = engine.generate(scenario, AnalyzeResult(ok=True))
+    assert (candidate.start_line, candidate.end_line) == (8, 8)
+
+
+def test_refinement_can_follow_selected_earlier_candidate(scenario, provider):
+    engine = RepairEngine(EngineSettings(), provider, approved)
+    ready = AnalyzeResult(ok=True)
+    initial = engine.generate(scenario, ready, attempt=1)
+    other = engine.generate(scenario, ready, attempt=2)
+    refined = engine.refine(
+        scenario,
+        ready,
+        initial,
+        ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL),
+        attempt=3,
+    )
+    assert refined.attempt == 3
+    assert len({candidate.metadata["operation_id"] for candidate in (initial, other, refined)}) == 3
