@@ -70,6 +70,8 @@ Each wire report must explicitly declare `schema_version: "2"` and provide a `ru
 
 The control-plane artifact writer keeps schema version 2 explicit and lists measured report fields in `measured_fields`. It omits unset `llm_calls` and `wall_clock_seconds` while preserving stage timings, diagnostics, and other report fields. Producers who write JSON directly should list each measured field by name. A listed, supplied zero remains a measurement. A missing field is unavailable. For older untagged reports and campaign checkpoints, nonzero values are retained and ambiguous default zeros are unavailable. Confirm historical zeros with producer evidence before attesting to them. Each RQ4 metric uses only pairs with both corresponding measurements.
 
+On resume, the orchestrator writes through `ArtifactStore.save_report`. LLM call counts come from the attempt ledger or an attested prior report. When earlier checkpointed work has no elapsed measurement, the cumulative wall-clock value stays unavailable and per-stage timings remain in the report.
+
 ```bash
 python -m looprepair.platform.experiment_cli \
   --config experiments/out/config/phase2.toml --mode import --run-id phase2-records \
@@ -114,7 +116,7 @@ This review pass is based on master at `4458f93`, which includes the v2 control 
 
 | Experiments | Owner and interface | Missing evidence or integration | Verification after integration |
 | --- | --- | --- | --- |
-| 1, 2, 4, 5 | Nam, `looprepair.control` | A concrete runner and checkpoint/resume lifecycle. Emit v2 `RunReport` with scoped `run_id`, optional `experiment_id` and `model_name`, explicit elapsed scope and cache status, and recovery observations. | Import a representative existing recorded report, confirm case identity and output coverage, then rerun `pytest -q tests/platform`. |
+| 1, 2, 4, 5 | Nam, `looprepair.control` | The orchestrator emits v2 reports and resumes checkpoints. Recorded campaign integration still needs the producer envelope with timing scope, model evidence, and recovery observations. | Import a representative existing recorded report, confirm case identity and output coverage, then rerun `pytest -q tests/platform`. |
 | 1, 2, 4, 5 | Batuhan and Aarya, `LabAdapter` and validation artifacts | A shared-contract validation record attesting the baseline, compilation and all original PoVs, with a persistent artifact ID. The historical lab evidence has differing baselines and does not supply this end-to-end report. | Exercise acceptance, unsuccessful repair, invalid baseline and timeout records through the import CLI. |
 | 1, 2, 4, 5 | Repair owner with Nam, `RepairAdapter` plus model accounting | Provider model, usage, and iteration evidence. The interface currently exposes one candidate per call and lacks the paper’s five-candidate round policy. | Verify producer evidence against the frozen plan and confirm retries and usage are accounted for by the shared budget ledger. |
 | 3, 4 | Aarya and human reviewers, artifact store and evaluation | Stable candidate IDs, patch digests, developer-fix references, and actual independent verdicts and adjudication. | Supply one complete evidence bundle and inspect the packet and review decisions. |

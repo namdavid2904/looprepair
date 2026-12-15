@@ -63,7 +63,7 @@ class Orchestrator:
             analysis_cache_hit=False,
         )
         wall_start = time.perf_counter()
-        prior_wall = 0.0
+        prior_wall: float | None = 0.0
         last_candidate: Candidate | None = None
         last_validate: ValidateResult | None = None
 
@@ -71,9 +71,7 @@ class Orchestrator:
             if do_resume:
                 prior_wall = self._seed_measurements(scenario, report)
             else:
-                self.store.clear_llm_attempts(
-                    scenario.project, scenario.vul_id, scenario.run_id
-                )
+                self.store.clear_llm_attempts(scenario.project, scenario.vul_id, scenario.run_id)
         except ArtifactError as exc:
             # Keep prior report.json / corrupt bytes on disk so the next resume
             # still fails loud instead of healing by overwrite.
@@ -116,9 +114,7 @@ class Orchestrator:
                         break
                     candidate, validate = refined
                 elif attempt == 1:
-                    candidate, validate = self._generate_attempt(
-                        scenario, analyze, attempt, report
-                    )
+                    candidate, validate = self._generate_attempt(scenario, analyze, attempt, report)
                 else:
                     assert last_candidate is not None and last_validate is not None
                     refined = self._refine_attempt(
@@ -149,16 +145,18 @@ class Orchestrator:
 
         return self._finish(report, wall_start, scenario, prior_wall)
 
-    def _seed_measurements(self, scenario: Scenario, report: RunReport) -> float:
+    def _seed_measurements(self, scenario: Scenario, report: RunReport) -> float | None:
         """Seed cumulative metrics from attested report + LLM attempt ledger.
 
         Missing report is fine. Corrupt report/ledger → ArtifactError (fail loud).
         Unmeasured legacy zeros are not copied. Report ahead of ledger fails loud.
+        Checkpointed work without an elapsed measurement has an unknown wall-clock total.
         """
         p, v, r = scenario.project, scenario.vul_id, scenario.run_id
         path = self.store.run_dir(p, v, r) / "report.json"
         attested: int | None = None
-        prior_wall = 0.0
+        prior_wall = None
+        ledger_count = self.store.count_llm_attempts(p, v, r)
         if path.is_file():
             prev = self.store.load_report(p, v, r)
             if "llm_calls" in prev.model_fields_set:
@@ -167,7 +165,10 @@ class Orchestrator:
                 prior_wall = prev.wall_clock_seconds
             report.timings = list(prev.timings)
             report.errors = list(prev.errors)
-        ledger_count = self.store.count_llm_attempts(p, v, r)
+        elif not (
+            ledger_count or self.store.has_analyze(p, v, r) or self.store.has_candidate(p, v, r, 1)
+        ):
+            prior_wall = 0.0  # No checkpointed work preceded this process.
         reconciled = reconcile_llm_calls(attested=attested, ledger_count=ledger_count)
         if reconciled is not None:
             report.llm_calls = reconciled
@@ -181,10 +182,11 @@ class Orchestrator:
         report: RunReport,
         wall_start: float,
         scenario: Scenario,
-        prior_wall: float,
+        prior_wall: float | None,
     ) -> RunReport:
-        process_seconds = time.perf_counter() - wall_start
-        report.wall_clock_seconds = round(prior_wall + process_seconds, 6)
+        if prior_wall is not None:
+            process_seconds = time.perf_counter() - wall_start
+            report.wall_clock_seconds = round(prior_wall + process_seconds, 6)
         self.store.save_report(scenario.project, scenario.vul_id, scenario.run_id, report)
         return report
 
@@ -200,9 +202,7 @@ class Orchestrator:
         self.store.begin_llm_attempt(p, v, r, attempt, phase)
         report.llm_calls = self.store.count_llm_attempts(p, v, r)
 
-    def _finish_llm_call(
-        self, scenario: Scenario, attempt: int, *, ok: bool
-    ) -> None:
+    def _finish_llm_call(self, scenario: Scenario, attempt: int, *, ok: bool) -> None:
         self.store.finish_llm_attempt(
             scenario.project,
             scenario.vul_id,
@@ -246,9 +246,7 @@ class Orchestrator:
         result = self._timed(report, "analyze", lambda: self.lab.analyze(scenario))
         self.store.save_analyze(p, v, r, result)
         if source_hash is not None:
-            self.store.save_cache_key(
-                p, v, r, analysis_cache_key(p, v, source_hash, fingerprint)
-            )
+            self.store.save_cache_key(p, v, r, analysis_cache_key(p, v, source_hash, fingerprint))
         return result, False
 
     def _resume_attempt_state(
@@ -314,9 +312,7 @@ class Orchestrator:
             self._finish_llm_call(scenario, attempt, ok=True)
             if cand.attempt != attempt:
                 cand = cand.model_copy(update={"attempt": attempt})
-            self.store.save_candidate(
-                scenario.project, scenario.vul_id, scenario.run_id, cand
-            )
+            self.store.save_candidate(scenario.project, scenario.vul_id, scenario.run_id, cand)
             return cand
 
         candidate = self._timed(report, "generate", _gen)
@@ -343,18 +339,14 @@ class Orchestrator:
         def _ref() -> Candidate:
             self._record_llm_call(scenario, attempt, "refine", report)
             try:
-                cand = self.repair.refine(
-                    scenario, analyze, prev_candidate, prev_validate, guide
-                )
+                cand = self.repair.refine(scenario, analyze, prev_candidate, prev_validate, guide)
             except Exception:
                 self._finish_llm_call(scenario, attempt, ok=False)
                 raise
             self._finish_llm_call(scenario, attempt, ok=True)
             if cand.attempt != attempt:
                 cand = cand.model_copy(update={"attempt": attempt})
-            self.store.save_candidate(
-                scenario.project, scenario.vul_id, scenario.run_id, cand
-            )
+            self.store.save_candidate(scenario.project, scenario.vul_id, scenario.run_id, cand)
             return cand
 
         candidate = self._timed(report, "refine", _ref)

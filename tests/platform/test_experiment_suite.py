@@ -8,12 +8,24 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import create_autospec
 
 import pytest
 from pydantic import ValidationError
 
-from looprepair.contracts.models import RunReport, StageTiming, ValidateOutcome
+from looprepair.contracts.models import (
+    AnalyzeResult,
+    Candidate,
+    RunReport,
+    Scenario,
+    StageTiming,
+    ValidateOutcome,
+    ValidateResult,
+)
 from looprepair.control.artifacts import ArtifactStore
+from looprepair.control.config import Settings
+from looprepair.control.orchestrator import Orchestrator
+from looprepair.lab.base import LabAdapter
 from looprepair.platform.campaign import Campaign
 from looprepair.platform.experiment_cli import main, markdown_summary
 from looprepair.platform.experiment_metrics import summarize
@@ -38,6 +50,7 @@ from looprepair.platform.reviews import (
     packets,
     review_summary,
 )
+from looprepair.repair.base import RepairAdapter
 
 REVISION = "a" * 40
 CONFIG = Path("experiments/phase1.toml")
@@ -807,6 +820,88 @@ def test_legacy_default_filled_reports_stay_unmeasured_on_reload(tmp_path, pinne
     old_evidence["report"].update(llm_calls=3, wall_clock_seconds=1.25)
     positive = Observation.model_validate_json(json.dumps(old_evidence))
     assert positive.llm_calls == 3 and positive.elapsed == 1.25
+
+
+@pytest.mark.parametrize(
+    "prior_format, measurements",
+    [
+        ("checkpoint-only", {}),
+        ("legacy-defaults", {}),
+        ("artifact", {}),
+        ("artifact", {"llm_calls": 0, "wall_clock_seconds": 0.0}),
+        ("artifact", {"llm_calls": 2, "wall_clock_seconds": 1.25}),
+    ],
+    ids=["checkpoint-only", "legacy-defaults", "unmeasured", "measured-zero", "measured-nonzero"],
+)
+def test_resume_report_measurements_survive_import(
+    tmp_path, pinned_config, prior_format, measurements
+):
+    plan = load_plan(pinned_config, "resume-measurements", REVISION)
+    item = next(item for item in plan.work if item.trial == "recovery" and item.runner == "team")
+    scenario = Scenario(
+        project=item.case.project,
+        vul_id=item.case.case_id,
+        run_id="fixture-resume",
+        bug_json=tmp_path / "unused.json",
+        work_dir=tmp_path / "unused",
+    )
+    settings = Settings(runs_dir=tmp_path / "runs", max_attempts=1)
+    store = ArtifactStore(settings.runs_dir)
+    ids = (scenario.project, scenario.vul_id, scenario.run_id)
+    validation = ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL)
+    store.save_candidate(*ids, Candidate(patched_function="int sum(void) { return 3; }", attempt=1))
+    store.save_validate(*ids, 1, validation)
+    path = store.run_dir(*ids) / "report.json"
+    prior = RunReport(
+        project=scenario.project,
+        vul_id=scenario.vul_id,
+        run_id=scenario.run_id,
+        attempts=1,
+        final_outcome=validation.outcome,
+        **measurements,
+    )
+    if prior_format == "legacy-defaults":
+        path.write_text(prior.model_dump_json(exclude={"measured_fields"}))
+    elif prior_format == "artifact":
+        store.save_report(*ids, prior)
+
+    lab = create_autospec(LabAdapter, instance=True)
+    lab.analyze.return_value = AnalyzeResult(ok=True)
+    repair = create_autospec(RepairAdapter, instance=True)
+    resumed = Orchestrator(lab, repair, store, settings).run(scenario, resume=True)
+    assert resumed.resumed and resumed.final_outcome == validation.outcome
+    repair.generate.assert_not_called()
+    repair.refine.assert_not_called()
+    lab.validate.assert_not_called()
+    saved = json.loads(path.read_text())
+    assert saved["schema_version"] == "2"
+    assert set(saved["measured_fields"]) == set(measurements)
+    assert saved.get("llm_calls") == measurements.get("llm_calls")
+    elapsed = saved.get("wall_clock_seconds")
+    if "wall_clock_seconds" in measurements:
+        assert elapsed > measurements["wall_clock_seconds"]
+    else:
+        assert elapsed is None
+
+    observation = example(
+        plan,
+        item,
+        source_run_id=scenario.run_id,
+        outcome=validation.outcome,
+        report=store.load_report(*ids),
+        recovery={
+            "outcome": "resumed",
+            "checkpoint": "fixture/report.json",
+            "interruption_stage": "validate",
+        },
+    )
+    database = tmp_path / "resumed.sqlite3"
+    with closing(Campaign(database, plan, Mode.IMPORT)) as campaign:
+        assert campaign.record(item, observation)
+    with closing(Campaign(database, plan, Mode.IMPORT)) as campaign:
+        imported = campaign.observations()[item.key]
+    assert imported.llm_calls == measurements.get("llm_calls")
+    assert imported.elapsed == elapsed
 
 
 @pytest.mark.parametrize("usage", [None, {"input_tokens": 10}])
