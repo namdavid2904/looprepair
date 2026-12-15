@@ -68,6 +68,9 @@ class FakeValidator:
     def mark_rebuilt(self, scenario):
         pass
 
+    def prepare(self, scenario):
+        return Result(returncode=0)
+
     def validate(self, scenario, candidate):
         return ValidateResult(outcome=ValidateOutcome.ERROR)
 
@@ -205,7 +208,7 @@ def test_analyze_for_guide_accepts_diff_mode_candidates():
     assert json.loads(runner.calls[-1]["stdin"])["diff"].startswith("@@")
 
 
-def test_restore_build_rebuilds_after_guide_and_fails_loudly():
+def test_restore_build_defaults_on_and_rebuilds_after_guide():
     calls: list[str] = []
 
     class Validator:
@@ -220,9 +223,16 @@ def test_restore_build_rebuilds_after_guide_and_fails_loudly():
             return Result(returncode=self.rc, stderr="make: error")
 
     reply = {"ok": True, "stage": "done", "evidence": EVIDENCE}
-    ok = DockerLab(FakeRunner(reply), Validator(0), restore_build=True)
+    ok = DockerLab(FakeRunner(reply), Validator(0))
+    assert ok.restore_build is True
     ok.analyze_for_guide(SCENARIO, CANDIDATE)
     assert calls == ["prepare"]
-    bad = DockerLab(FakeRunner(reply), Validator(2), restore_build=True)
+
+    calls.clear()
+    skipped = DockerLab(FakeRunner(reply), Validator(0), restore_build=False)
+    skipped.analyze_for_guide(SCENARIO, CANDIDATE)
+    assert calls == []
+
+    bad = DockerLab(FakeRunner(reply), Validator(2))
     with pytest.raises(LabError, match="baseline rebuild after guide failed"):
         bad.analyze_for_guide(SCENARIO, CANDIDATE)

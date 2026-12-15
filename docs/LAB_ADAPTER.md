@@ -9,7 +9,7 @@
 | `rebuild` | container `lab_ctl.py rebuild` (upstream `Scenario.rebuild(prebuild=True)`) |
 | `analyze` | container `lab_ctl.py analyze` (upstream `Scenario.analyze`, cached by upstream). Paths in `AnalyzeResult` are **container paths**. `metadata["guide_baseline"]` holds the unpatched `GuideSignals`. |
 | `validate` | delegates to the injected validator (PR #4 `ValidationEngine`); raises `LabError` if none |
-| `analyze_for_guide` | container `lab_ctl.py guide`: apply candidate, rebuild, analyze, read taint evidence **while patched**, revert, restore source and baseline analysis. Candidate file is resolved like the validation engine (absolute, relative to the source dir, or a unique file name); `metadata["diff"]` (paper patches) works as well as a line range. `DockerLab(restore_build=True)` runs the validator's clean `prepare()` after each guide so binaries match the restored source. Failure is returned as `GuideSignals(metadata={"ok": False, "stage", "error"})`, never raised. |
+| `analyze_for_guide` | container `lab_ctl.py guide`: apply candidate, rebuild, analyze, read taint evidence **while patched**, revert, restore source and baseline analysis. Candidate file is resolved like the validation engine (absolute, relative to the source dir, or a unique file name); `metadata["diff"]` (paper patches) works as well as a line range. By default (`restore_build=True`) runs the validator's clean `prepare()` after each guide so binaries match the restored source. Failure/timeout raises `LabError` (orchestrator must not refine blind); pass `restore_build=False` only when a caller will rebuild before the next validate. |
 
 ```python
 runner = DockerRunner()                      # PR #4; any object with Runner.run works
@@ -63,9 +63,9 @@ shifted patches and keep the one with the changed sink.
 - `total_statements` is a heuristic (blank, comment, `#` and lone-brace lines excluded). The paper
   does not define "total number of statements".
 - Evidence exists only where upstream analysis completes. 7595 and 5314 were OOM-killed (~7.6 GB)
-  in our smoke runs, so those cases yield `ok: False` signals.
-- After `guide` the source is restored but build artefacts stay those of the patched build;
-  `rebuild` (or the validator's clean build) before the next validation.
+  in our smoke runs, so those cases fail closed (`analyze` skip / `analyze_for_guide` raises).
+- After `guide` the source is restored; with the default `restore_build=True`, DockerLab also
+  runs the validator's clean `prepare()` so binaries match before the next validate.
 
 ## Checks
 

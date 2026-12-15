@@ -167,3 +167,64 @@ def test_validate_evidence_accepts_complete_evidence(tmp_path):
         "total_statements": 4,
     }
     assert lab_ctl.validate_evidence(evidence) == []
+
+
+def test_guide_recovery_replays_after_interrupted_patch(tmp_path):
+    adir, src = make_analysis(tmp_path)
+    original = src.read_bytes()
+    src.write_text("stale leftover from a previous crash\n")
+    (tmp_path / "orphan.guide_bak").mkdir()  # wrong path; real bak is adir + ".guide_bak"
+
+    marker = lab_ctl.begin_guide_recovery(str(src), original, str(adir))
+    assert (tmp_path / "analysis.guide_recovery.json").exists() or marker.endswith(
+        ".guide_recovery.json"
+    )
+    src.write_bytes(b"patched mid-guide\n")
+    # Simulate SIGKILL: leave marker + backup, do not call finally recovery.
+    assert src.read_text() == "patched mid-guide\n"
+
+    assert lab_ctl.recover_guide_state(str(adir)) is True
+    assert src.read_bytes() == original
+    assert not (tmp_path / "analysis.guide_recovery.json").exists()
+    assert (adir / "analysis.json").exists()
+    assert lab_ctl.recover_guide_state(str(adir)) is False  # idempotent
+
+
+def test_guide_recovery_removes_generated_analysis_when_none_existed(tmp_path):
+    src = tmp_path / "t.c"
+    src.write_text(SOURCE)
+    adir = tmp_path / "analysis"
+    original = src.read_bytes()
+
+    lab_ctl.begin_guide_recovery(str(src), original, str(adir))
+    adir.mkdir()
+    (adir / "generated").write_text("new analysis while patched")
+    src.write_text("patched\n")
+
+    assert lab_ctl.recover_guide_state(str(adir)) is True
+    assert src.read_bytes() == original
+    assert not adir.exists()
+
+
+def test_guide_recovery_raises_when_backup_is_missing(tmp_path):
+    adir, src = make_analysis(tmp_path)
+    original = src.read_bytes()
+    lab_ctl.begin_guide_recovery(str(src), original, str(adir))
+    shutil.rmtree(str(adir) + ".guide_bak")
+    src.write_text("patched\n")
+
+    with pytest.raises(RuntimeError, match="Recovery backup is missing"):
+        lab_ctl.recover_guide_state(str(adir))
+
+
+def test_begin_guide_recovery_clears_stale_backup_and_marker(tmp_path):
+    adir, src = make_analysis(tmp_path)
+    original = src.read_bytes()
+    lab_ctl.begin_guide_recovery(str(src), original, str(adir))
+    src.write_text("first interrupted patch\n")
+
+    # Second begin should recover the first interrupted state, then journal again.
+    lab_ctl.begin_guide_recovery(str(src), original, str(adir))
+    assert src.read_bytes() == original
+    assert (tmp_path / "analysis.guide_recovery.json").exists()
+    assert (tmp_path / "analysis.guide_bak").is_dir()

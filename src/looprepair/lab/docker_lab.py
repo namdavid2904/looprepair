@@ -70,7 +70,7 @@ class DockerLab:
         analysis_timeout_seconds: int = 3600,
         guide_timeout_seconds: int = 3600,
         analysis_minutes: int | None = None,
-        restore_build: bool = False,
+        restore_build: bool = True,
     ) -> None:
         if validator is None or not callable(getattr(validator, "mark_rebuilt", None)):
             raise TypeError("DockerLab requires a validator implementing mark_rebuilt(scenario)")
