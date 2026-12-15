@@ -20,6 +20,9 @@ dev = [
     "ruff>=0.4",
 ]
 
+[project.scripts]
+looprepair = "looprepair.cli.main:app"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
