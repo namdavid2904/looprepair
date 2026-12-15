@@ -90,7 +90,7 @@ def test_tools_are_installed_once_through_stdin():
     docker_lab.rebuild(SCENARIO)
     docker_lab.rebuild(SCENARIO)
     installs = [c for c in runner.calls if "cat >" in c["command"]]
-    assert len(installs) == 2  # taint_evidence.py + lab_ctl.py, only once
+    assert len(installs) == 3  # taint_evidence + localization + lab_ctl, only once
     assert all(c["stdin"] and "def " in c["stdin"] for c in installs)
 
 
@@ -107,6 +107,9 @@ def test_analyze_maps_to_contract_and_carries_baseline_signals():
         "analysis_path": "/data/x/analysis/analysis.json",
         "localization_path": "/data/x/analysis/localization.json",
         "taint_path": EVIDENCE["taint_log"], "bug_type": "assertion error", "evidence": EVIDENCE,
+        "vulnerable_locations": [
+            {"file": "/data/x/src/tools/gif2tiff.c", "line": 355},
+        ],
     }  # fmt: skip
     docker_lab, runner = lab(reply)
     result = docker_lab.analyze(SCENARIO)
@@ -114,6 +117,9 @@ def test_analyze_maps_to_contract_and_carries_baseline_signals():
     assert result.localization_path == Path("/data/x/analysis/localization.json")
     baseline = result.metadata["guide_baseline"]
     assert baseline["metadata"]["evidence"]["statements"] == 32
+    assert result.metadata["vulnerable_locations"] == [
+        {"file": "/data/x/src/tools/gif2tiff.c", "line": 355},
+    ]
     assert "analyze /data/vulnloc/libtiff/CVE-2016-3186/bug.json" in runner.calls[-1]["command"]
 
 
