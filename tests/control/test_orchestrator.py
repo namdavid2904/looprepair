@@ -570,6 +570,67 @@ def test_resume_fails_when_report_ahead_of_ledger(tmp_path: Path) -> None:
     assert any("llm_calls" in e for e in report.errors)
 
 
+def test_seed_fail_loud_survives_second_resume(tmp_path: Path) -> None:
+    """Seed ArtifactError must not overwrite report.json or the next resume continues."""
+    settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model", max_attempts=3)
+    store = ArtifactStore(settings.runs_dir)
+    scenario = _scenario(tmp_path)
+    _seed_analyze(store, settings)
+    _seed_attempt(store, 1, ValidateOutcome.STILL_CRASHES)
+    store.begin_llm_attempt("libtiff", "CVE-2016-3186", "run-1", attempt=1, phase="generate")
+    store.finish_llm_attempt("libtiff", "CVE-2016-3186", "run-1", attempt=1, status="completed")
+    store.save_report(
+        "libtiff",
+        "CVE-2016-3186",
+        "run-1",
+        RunReport(
+            project="libtiff",
+            vul_id="CVE-2016-3186",
+            run_id="run-1",
+            attempts=1,
+            llm_calls=5,
+            plausible=False,
+            resumed=False,
+            final_outcome=ValidateOutcome.STILL_CRASHES,
+            model_name="fake-model",
+            config_fingerprint=settings.config_fingerprint(),
+        ),
+    )
+    first = Orchestrator(FakeLab([ValidateOutcome.ACCEPT]), FakeRepair(), store, settings).run(
+        scenario, source_hash="src1", resume=True
+    )
+    assert first.final_outcome == ValidateOutcome.ERROR
+    disk = store.load_report("libtiff", "CVE-2016-3186", "run-1")
+    assert disk.llm_calls == 5
+    assert "llm_calls" in disk.model_fields_set
+    second = Orchestrator(FakeLab([ValidateOutcome.ACCEPT]), FakeRepair(), store, settings).run(
+        scenario, source_hash="src1", resume=True
+    )
+    assert second.final_outcome == ValidateOutcome.ERROR
+    assert second.plausible is False
+    assert any("llm_calls" in e for e in second.errors)
+
+
+def test_corrupt_prior_report_not_overwritten_on_resume(tmp_path: Path) -> None:
+    settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model")
+    store = ArtifactStore(settings.runs_dir)
+    scenario = _scenario(tmp_path)
+    _seed_analyze(store, settings)
+    _seed_attempt(store, 1, ValidateOutcome.ACCEPT)
+    bad = store.run_dir("libtiff", "CVE-2016-3186", "run-1") / "report.json"
+    bad.write_text("{not-json", encoding="utf-8")
+    first = Orchestrator(FakeLab(), FakeRepair(), store, settings).run(
+        scenario, source_hash="src1", resume=True
+    )
+    assert first.final_outcome == ValidateOutcome.ERROR
+    assert bad.read_text(encoding="utf-8") == "{not-json"
+    second = Orchestrator(FakeLab(), FakeRepair(), store, settings).run(
+        scenario, source_hash="src1", resume=True
+    )
+    assert second.final_outcome == ValidateOutcome.ERROR
+    assert bad.read_text(encoding="utf-8") == "{not-json"
+
+
 def test_resume_does_not_double_count_existing_ledger_row(tmp_path: Path) -> None:
     """Ledger without candidate: retry generate once, keep llm_calls==1."""
     settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model")

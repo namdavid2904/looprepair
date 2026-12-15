@@ -18,6 +18,7 @@ from looprepair.contracts.models import (
 )
 from looprepair.control.artifacts import ArtifactStore, LlmPhase, analysis_cache_key
 from looprepair.control.config import Settings
+from looprepair.control.errors import ArtifactError
 from looprepair.control.measurements import reconcile_llm_calls
 from looprepair.control.policy import should_refine, should_stop_after_validate
 from looprepair.lab.base import LabAdapter
@@ -73,7 +74,16 @@ class Orchestrator:
                 self.store.clear_llm_attempts(
                     scenario.project, scenario.vul_id, scenario.run_id
                 )
+        except ArtifactError as exc:
+            # Keep prior report.json / corrupt bytes on disk so the next resume
+            # still fails loud instead of healing by overwrite.
+            report.errors.append(f"orchestrator: {type(exc).__name__}: {exc}")
+            report.final_outcome = ValidateOutcome.ERROR
+            report.plausible = False
+            report.wall_clock_seconds = round(time.perf_counter() - wall_start, 6)
+            return report
 
+        try:
             self._timed(report, "rebuild", lambda: self.lab.rebuild(scenario))
             analyze, hit = self._analyze(scenario, source_hash, fingerprint, do_resume, report)
             report.analysis_cache_hit = hit
