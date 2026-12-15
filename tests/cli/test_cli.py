@@ -4,9 +4,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from looprepair.cli.adapters import KNOWN_LABS
 from looprepair.cli.main import app
 from looprepair.contracts.models import RunReport, ValidateOutcome
 from looprepair.control.artifacts import compute_source_hash
+from looprepair.control.fakes import FakeLab
 
 runner = CliRunner()
 
@@ -278,12 +280,12 @@ def test_repair_unknown_lab_exits_two(tmp_path: Path) -> None:
             "--work-dir",
             str(work),
             "--lab",
-            "docker",
+            "not-a-backend",
         ],
     )
     err = (result.stderr or "") + result.output
     assert result.exit_code == 2, err
-    assert "lab adapter" in err.lower()
+    assert "unknown lab adapter" in err.lower()
 
 
 def test_repair_invalid_max_attempts_exits_two(tmp_path: Path) -> None:
@@ -421,7 +423,7 @@ def test_repair_model_name_mismatch_exits_two(tmp_path: Path) -> None:
     assert "incompatible" in err.lower()
 
 
-def test_batch_two_rows_isolated(tmp_path: Path) -> None:
+def test_batch_two_rows_isolated(tmp_path: Path, monkeypatch) -> None:
     bug = tmp_path / "bug.json"
     bug.write_text("{}", encoding="utf-8")
     vul_id = "CVE-2016-3186"
@@ -437,6 +439,14 @@ def test_batch_two_rows_isolated(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     batch_root = tmp_path / "works"
+    adapters: list[FakeLab] = []
+
+    def build_lab() -> FakeLab:
+        lab = FakeLab()
+        adapters.append(lab)
+        return lab
+
+    monkeypatch.setitem(KNOWN_LABS, "fake", build_lab)
     result = runner.invoke(
         app,
         [
@@ -453,6 +463,7 @@ def test_batch_two_rows_isolated(tmp_path: Path) -> None:
         ],
     )
     assert result.exit_code == 0, result.output
+    assert [lab.rebuild_calls for lab in adapters] == [1, 1]
     vul_runs = tmp_path / "runs" / "libtiff" / vul_id
     run_leaf_dirs = sorted(p.name for p in vul_runs.iterdir() if p.is_dir())
     assert len(run_leaf_dirs) == 2
@@ -735,6 +746,34 @@ def test_repair_missing_source_path_leaves_no_directories(tmp_path: Path, repair
     result = runner.invoke(app, repair_args + ["--source-path", str(tmp_path / "missing.c")])
     assert result.exit_code == 2, result.output
     assert "cannot read source path" in result.stderr
+    assert not (tmp_path / "work").exists()
+    assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize("command", ["repair", "batch"])
+def test_docker_lab_is_unavailable_without_creating_run_directories(
+    tmp_path: Path, repair_args, command: str
+) -> None:
+    if command == "repair":
+        args = repair_args
+    else:
+        batch = tmp_path / "batch.jsonl"
+        row = {"project": "example", "vul_id": "arithmetic", "bug_json": str(tmp_path / "bug.json")}
+        batch.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        args = [
+            "batch",
+            "--input",
+            str(batch),
+            "--batch-root",
+            str(tmp_path / "work"),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+        ]
+
+    result = runner.invoke(app, args + ["--lab", "docker"])
+    assert result.exit_code == 2, result.output
+    assert "lab adapter 'docker' is unavailable" in result.stderr
+    assert "validation=synthetic" not in result.output
     assert not (tmp_path / "work").exists()
     assert not (tmp_path / "runs").exists()
 

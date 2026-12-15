@@ -6,8 +6,8 @@ repair backends from the merged repair engine are also registered:
 - ``mock`` — ``RepairEngine`` + ``MockProvider``; approved input from ``bug_json``
 - ``openai`` — ``RepairEngine`` + ``OpenAIProvider`` + experiment ``Budget`` ledger
 
-``DockerLab`` is implemented, and its registration as a CLI backend is pending.
-Unknown names raise ``ConfigError``; never silently fall back to ``fake``.
+The ``docker`` lab name is reserved. Unknown or unavailable labs raise
+``ConfigError`` without falling back to ``fake``.
 """
 
 from __future__ import annotations
@@ -219,8 +219,9 @@ def _build_openai(ctx: RepairBuildContext) -> RepairAdapter:
     )
 
 
-KNOWN_LABS: dict[str, LabFactory] = {
+KNOWN_LABS: dict[str, LabFactory | None] = {
     "fake": FakeLab,
+    "docker": None,
 }
 KNOWN_REPAIRS: dict[str, RepairFactory] = {
     "fake": _build_fake,
@@ -229,13 +230,20 @@ KNOWN_REPAIRS: dict[str, RepairFactory] = {
 }
 
 
-def resolve_lab(name: str) -> LabAdapter:
+def resolve_lab_factory(name: str) -> LabFactory:
+    """Resolve a lab selection without constructing an adapter."""
     key = name.strip().lower()
-    factory = KNOWN_LABS.get(key)
-    if factory is None:
+    if key not in KNOWN_LABS:
         known = ", ".join(sorted(KNOWN_LABS)) or "(none)"
         raise ConfigError(f"unknown lab adapter {name!r}; known: {known}")
-    return factory()
+    factory = KNOWN_LABS[key]
+    if factory is None:
+        raise ConfigError(f"lab adapter {key!r} is unavailable for CLI execution")
+    return factory
+
+
+def resolve_lab(name: str) -> LabAdapter:
+    return resolve_lab_factory(name)()
 
 
 def resolve_repair(name: str, ctx: RepairBuildContext | None = None) -> RepairAdapter:

@@ -53,8 +53,13 @@ def test_resolve_fake_lab_and_repair() -> None:
 
 
 def test_unknown_lab_fails_loud() -> None:
-    with pytest.raises(ConfigError, match="lab adapter"):
-        resolve_lab("docker")
+    with pytest.raises(ConfigError, match="unknown lab adapter"):
+        resolve_lab("not-a-backend")
+
+
+def test_registered_docker_name_is_unavailable() -> None:
+    with pytest.raises(ConfigError, match="lab adapter 'docker' is unavailable"):
+        resolve_lab(" Docker ")
 
 
 def test_unknown_repair_fails_loud() -> None:

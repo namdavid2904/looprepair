@@ -21,6 +21,7 @@ from looprepair.cli.adapters import (
     RepairBuildContext,
     preflight_repair,
     resolve_lab,
+    resolve_lab_factory,
     resolve_model_name,
     resolve_repair,
 )
@@ -366,7 +367,7 @@ def batch_cmd(
     if source_path is None:
         source_path = []
     try:
-        resolve_lab(lab)
+        lab_factory = resolve_lab_factory(lab)
         if repair_name.strip().lower() not in KNOWN_REPAIRS:
             resolve_repair(repair_name)
         resolved_model = resolve_model_name(repair_name, model_name)
@@ -408,6 +409,7 @@ def batch_cmd(
     errored = 0
     for isolated in prepared:
         try:
+            lab_adapter = lab_factory()
             repair_adapter = resolve_repair(
                 repair_name,
                 _repair_context(
@@ -425,7 +427,7 @@ def batch_cmd(
             raise typer.Exit(code=2) from exc
         # Fresh adapters per row so mutable fake/stateful backends cannot leak.
         report = _run_scenario(
-            resolve_lab(lab),
+            lab_adapter,
             repair_adapter,
             settings,
             project=isolated.project,
