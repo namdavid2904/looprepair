@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
@@ -68,12 +69,40 @@ class ValidateResult(BaseModel):
 
 
 class GuideSignals(BaseModel):
-    """Compact ranking signals from lab (no raw taint logs)."""
+    """Compact CWE / sink / taint signals used for ranking."""
 
     cwe: str | None = None
     sink: str | None = None
     taint_summary: str | None = None
+    tsc: float | None = Field(default=None, ge=0.0, le=1.0)
+    unique_taint_statements: int | None = Field(default=None, ge=0)
+    total_statements: int | None = Field(default=None, ge=0)
+    taint_log_lines: int | None = Field(default=None, ge=0)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_taint_scores(self) -> GuideSignals:
+        unique = self.unique_taint_statements
+        total = self.total_statements
+
+        if (unique is None) != (total is None):
+            raise ValueError(
+                "unique_taint_statements and total_statements must be provided together"
+            )
+
+        if unique is not None and total is not None:
+            if unique > total:
+                raise ValueError("unique_taint_statements cannot exceed total_statements")
+            if total == 0:
+                raise ValueError("total_statements must be greater than zero")
+
+            ratio = unique / total
+            if self.tsc is not None and not math.isclose(
+                self.tsc, ratio, rel_tol=1e-9, abs_tol=1e-9
+            ):
+                raise ValueError("tsc must match unique_taint_statements / total_statements")
+
+        return self
 
 
 class StageTiming(BaseModel):

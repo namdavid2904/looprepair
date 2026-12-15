@@ -25,12 +25,12 @@ import difflib
 import hashlib
 import json
 import posixpath
-import re
 import shlex
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from looprepair.contracts.candidate_ids import candidate_id
 from looprepair.contracts.models import Candidate, Scenario, ValidateOutcome, ValidateResult
 from looprepair.validation.artifacts import ValidationArtifacts
 from looprepair.validation.bug import BugSpec
@@ -45,7 +45,6 @@ from looprepair.validation.runner import CommandResult, DockerRunner, Runner
 
 VALIDATION_POLICY = "compile-and-all-original-povs"
 SCRATCH = "/tmp/looprepair_validate"
-_ID_SAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
 
 class CandidateError(ValueError):
@@ -216,7 +215,7 @@ class ValidationEngine:
         state: dict[str, Any] = {"logs": {}}
         # Decide the candidate's folder first, so every outcome (even a failure
         # before the patch is touched) leaves a validation.json behind.
-        cid = _candidate_id(candidate)
+        cid = candidate_id(candidate)
         meta["candidate_id"] = cid
         cand_dir = self.store.candidate_dir(
             scenario.project, scenario.vul_id, scenario.run_id, candidate.attempt, cid
@@ -421,30 +420,6 @@ class ValidationEngine:
     def _ok(res: CommandResult, what: str) -> None:
         if res.returncode != 0:
             raise OSError(f"{what} failed in the lab: {res.stderr.strip()}")
-
-
-def _candidate_id(candidate: Candidate) -> str:
-    """Repair's candidate_id if given (cleaned to one path segment), else a content hash.
-
-    The folder is attempt_<N>/<candidate_id>, so the same id in two attempts
-    never collides.
-    """
-    given = candidate.metadata.get("candidate_id")
-    if given:
-        cid = _ID_SAFE.sub("-", str(given)).strip("-_.")[:128]
-        if cid:
-            return cid
-    content = json.dumps(
-        {
-            "patched_function": candidate.patched_function,
-            "start_line": candidate.start_line,
-            "end_line": candidate.end_line,
-            "file": candidate.metadata.get("file"),
-            "diff": candidate.metadata.get("diff"),
-        },
-        sort_keys=True,
-    )
-    return hashlib.sha256(content.encode()).hexdigest()[:16]
 
 
 def _lines(text: str) -> list[str]:

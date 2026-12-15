@@ -171,11 +171,25 @@ def test_run_report_artifact_json_round_trip_preserves_measured_zero() -> None:
 
 
 def test_guide_signals_round_trip() -> None:
-    raw = GuideSignals(cwe="CWE-119", sink="memcpy", taint_summary="src→sink").model_dump_json()
+    raw = GuideSignals(
+        cwe="CWE-119",
+        sink="memcpy",
+        taint_summary="src→sink",
+        tsc=0.8,
+        unique_taint_statements=8,
+        total_statements=10,
+        taint_log_lines=12,
+    ).model_dump_json()
+
     loaded = GuideSignals.model_validate_json(raw)
+
     assert loaded.cwe == "CWE-119"
     assert loaded.sink == "memcpy"
     assert loaded.taint_summary == "src→sink"
+    assert loaded.tsc == 0.8
+    assert loaded.unique_taint_statements == 8
+    assert loaded.total_statements == 10
+    assert loaded.taint_log_lines == 12
 
 
 def test_run_report_identity_defaults() -> None:
@@ -227,3 +241,36 @@ def test_lab_adapter_stub_returns_guide_signals(tmp_path: Path) -> None:
     lab: LabAdapter = StubLab()
     signals = lab.analyze_for_guide(scenario, candidate)
     assert signals.cwe == "CWE-119"
+
+
+def test_guide_signals_rejects_incomplete_taint_ratio() -> None:
+    with pytest.raises(ValueError, match="provided together"):
+        GuideSignals(unique_taint_statements=8)
+
+
+def test_guide_signals_rejects_unique_count_above_total() -> None:
+    with pytest.raises(ValueError, match="cannot exceed"):
+        GuideSignals(unique_taint_statements=120, total_statements=100)
+
+
+def test_guide_signals_rejects_zero_total() -> None:
+    with pytest.raises(ValueError, match="greater than zero"):
+        GuideSignals(unique_taint_statements=0, total_statements=0)
+
+
+def test_guide_signals_rejects_conflicting_tsc_and_ratio() -> None:
+    with pytest.raises(ValueError, match="tsc must match"):
+        GuideSignals(
+            tsc=0.7,
+            unique_taint_statements=8,
+            total_statements=10,
+        )
+
+
+def test_guide_signals_accepts_matching_tsc_and_ratio() -> None:
+    signals = GuideSignals(
+        tsc=0.8,
+        unique_taint_statements=8,
+        total_statements=10,
+    )
+    assert signals.tsc == 0.8
