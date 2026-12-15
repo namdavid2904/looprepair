@@ -1,9 +1,15 @@
-"""Typer CLI entrypoint: smoke-status, repair, batch."""
+"""Typer CLI entrypoint: smoke-status, repair, batch.
+
+Exit codes:
+- 0 — success (and for repair/batch: no infrastructure ERROR outcomes)
+- 1 — smoke failure, or repair/batch completed with one or more ERROR reports
+- 2 — config / input validation failure before or between runs
+Lab outcomes such as still_crashes / timeout / compile_fail are not exit 1.
+"""
 
 from __future__ import annotations
 
 import tempfile
-import uuid
 from pathlib import Path
 from typing import Annotated
 
@@ -18,13 +24,20 @@ from looprepair.cli.adapters import (
     resolve_model_name,
     resolve_repair,
 )
-from looprepair.cli.batch import BatchRow, assign_row_isolation, load_batch_rows
+from looprepair.cli.batch import (
+    BatchRow,
+    assign_row_isolation,
+    deterministic_run_id,
+    load_batch_rows,
+)
 from looprepair.contracts.ids import assert_artifact_id
 from looprepair.contracts.models import RunReport, Scenario, ValidateOutcome
 from looprepair.control.artifacts import ArtifactStore, compute_source_hash
 from looprepair.control.config import Settings
 from looprepair.control.errors import ConfigError
 from looprepair.control.orchestrator import Orchestrator
+from looprepair.lab.base import LabAdapter
+from looprepair.repair.base import RepairAdapter
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 
@@ -32,10 +45,6 @@ app = typer.Typer(add_completion=False, no_args_is_help=True)
 @app.callback()
 def _root() -> None:
     """LoopRepair control plane."""
-
-
-def _mint_run_id() -> str:
-    return f"run-{uuid.uuid4().hex[:12]}"
 
 
 def _resolve_source_hash(
@@ -93,8 +102,8 @@ def _report_failed(report: RunReport) -> bool:
 
 
 def _run_scenario(
-    lab_adapter: object,
-    repair_adapter: object,
+    lab_adapter: LabAdapter,
+    repair_adapter: RepairAdapter,
     settings: Settings,
     *,
     project: str,
@@ -118,7 +127,13 @@ def _run_scenario(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
 
-    scenario.work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        scenario.work_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        typer.echo(f"cannot create work_dir {scenario.work_dir}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    typer.echo(f"starting run_id={scenario.run_id}", err=True)
     orch = Orchestrator(
         lab_adapter,
         repair_adapter,
@@ -167,6 +182,7 @@ def _prepare_batch_rows(
     prepared: list[BatchRow] = []
     seen_run_ids: set[str] = set()
     seen_work_dirs: set[Path] = set()
+    fingerprint = settings.config_fingerprint()
     for index, row in enumerate(rows):
         try:
             assert_artifact_id(row.project, field_name="project")
@@ -177,7 +193,9 @@ def _prepare_batch_rows(
             typer.echo(f"batch row {index}: {exc}", err=True)
             raise typer.Exit(code=2) from exc
 
-        isolated = assign_row_isolation(row, batch_root, index)
+        isolated = assign_row_isolation(
+            row, batch_root, index, fingerprint=fingerprint
+        )
         if isolated.run_id is None or isolated.work_dir is None:
             typer.echo(
                 "batch row missing run_id or work_dir after isolation",
@@ -290,6 +308,12 @@ def repair_cmd(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
 
+    resolved_run_id = run_id or deterministic_run_id(
+        project=project,
+        vul_id=vul_id,
+        fingerprint=settings.config_fingerprint(),
+        salt=str(bug_json.resolve()),
+    )
     report = _run_scenario(
         lab_adapter,
         repair_adapter,
@@ -298,7 +322,7 @@ def repair_cmd(
         vul_id=vul_id,
         bug_json=bug_json,
         work_dir=work_dir,
-        run_id=run_id or _mint_run_id(),
+        run_id=resolved_run_id,
         resume=resume,
         source_hash=source_hash,
         source_paths=source_path,
@@ -311,7 +335,7 @@ def repair_cmd(
 @app.command("batch")
 def batch_cmd(
     input_path: Annotated[
-        Path, typer.Option("--input", exists=True, dir_okay=False)
+        Path, typer.Option("--input", exists=True, dir_okay=False, readable=False)
     ],
     batch_root: Annotated[Path, typer.Option("--batch-root")],
     runs_dir: Annotated[Path | None, typer.Option("--runs-dir")] = None,
@@ -355,7 +379,12 @@ def batch_cmd(
         max_attempts=max_attempts,
     )
 
-    batch_root.mkdir(parents=True, exist_ok=True)
+    try:
+        batch_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        typer.echo(f"cannot create batch-root {batch_root}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
     prepared = _prepare_batch_rows(
         rows,
         batch_root,
@@ -366,7 +395,8 @@ def batch_cmd(
         allow_fake_lab=allow_fake_lab,
     )
 
-    any_failed = False
+    ok = 0
+    errored = 0
     for isolated in prepared:
         row_hash = isolated.source_hash if isolated.source_hash else source_hash
         row_paths = isolated.source_paths if isolated.source_paths else source_path
@@ -394,16 +424,24 @@ def batch_cmd(
             project=isolated.project,
             vul_id=isolated.vul_id,
             bug_json=isolated.bug_json,
-            work_dir=isolated.work_dir,
-            run_id=isolated.run_id or _mint_run_id(),
+            work_dir=isolated.work_dir,  # type: ignore[arg-type]
+            run_id=isolated.run_id or deterministic_run_id(
+                project=isolated.project,
+                vul_id=isolated.vul_id,
+                fingerprint=settings.config_fingerprint(),
+                salt=str(isolated.bug_json.resolve()),
+            ),
             resume=resume,
             source_hash=row_hash,
             source_paths=row_paths,
         )
         _echo_report(report)
         if _report_failed(report):
-            any_failed = True
-    if any_failed:
+            errored += 1
+        else:
+            ok += 1
+    typer.echo(f"batch summary: ok={ok} error={errored}")
+    if errored:
         raise typer.Exit(code=1)
 
 

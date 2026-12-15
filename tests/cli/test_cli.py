@@ -581,6 +581,104 @@ def test_batch_bad_mid_row_preflight_without_partial_runs(tmp_path: Path) -> Non
     assert not runs.exists() or not any(runs.rglob("report.json"))
 
 
+def test_batch_resume_reuses_deterministic_run_id(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    batch = tmp_path / "batch.jsonl"
+    batch.write_text(
+        f'{{"project":"libtiff","vul_id":"CVE-2016-3186","bug_json":"{bug.as_posix()}"}}\n',
+        encoding="utf-8",
+    )
+    runs = tmp_path / "runs"
+    args = [
+        "batch",
+        "--input",
+        str(batch),
+        "--batch-root",
+        str(tmp_path / "works"),
+        "--runs-dir",
+        str(runs),
+        "--resume",
+        "--source-hash",
+        "src1",
+        "--experiment-id",
+        "exp-1",
+    ]
+    first = runner.invoke(app, args)
+    assert first.exit_code == 0, first.output
+    assert "batch summary: ok=1 error=0" in first.output
+    second = runner.invoke(app, args)
+    assert second.exit_code == 0, second.output
+    vul_runs = runs / "libtiff" / "CVE-2016-3186"
+    assert sorted(p.name for p in vul_runs.iterdir() if p.is_dir()) == [
+        p.name for p in vul_runs.iterdir() if p.is_dir()
+    ]
+    assert len([p for p in vul_runs.iterdir() if p.is_dir()]) == 1
+
+
+def test_repair_omitted_run_id_is_stable(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    runs = tmp_path / "runs"
+    args = [
+        "repair",
+        "--project",
+        "libtiff",
+        "--vul-id",
+        "CVE-2016-3186",
+        "--bug-json",
+        str(bug),
+        "--work-dir",
+        str(work),
+        "--runs-dir",
+        str(runs),
+        "--source-hash",
+        "src1",
+        "--experiment-id",
+        "exp-stable",
+        "--no-resume",
+        "--lab",
+        "fake",
+        "--repair",
+        "fake",
+    ]
+    first = runner.invoke(app, args)
+    second = runner.invoke(app, args)
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+    leaves = sorted(p.name for p in (runs / "libtiff" / "CVE-2016-3186").iterdir())
+    assert len(leaves) == 1
+
+
+def test_batch_unreadable_input_exits_two(tmp_path: Path) -> None:
+    import os
+
+    batch = tmp_path / "batch.jsonl"
+    batch.write_text("{}\n", encoding="utf-8")
+    os.chmod(batch, 0)
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "batch",
+                "--input",
+                str(batch),
+                "--batch-root",
+                str(tmp_path / "works"),
+                "--runs-dir",
+                str(tmp_path / "runs"),
+                "--no-resume",
+            ],
+        )
+        err = (result.stderr or "") + result.output
+        assert result.exit_code == 2, err
+        assert "cannot read batch file" in err.lower()
+    finally:
+        os.chmod(batch, 0o644)
+
+
 def test_batch_traversal_run_id_exits_two(tmp_path: Path) -> None:
     bug = tmp_path / "bug.json"
     bug.write_text("{}", encoding="utf-8")
