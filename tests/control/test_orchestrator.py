@@ -330,6 +330,30 @@ def test_exception_during_rebuild_sets_error(tmp_path: Path) -> None:
     assert any("docker dead" in e for e in report.errors)
 
 
+def test_successful_resume_clears_seeded_errors_from_prior_failure(tmp_path: Path) -> None:
+    """Prior LabError strings must not keep CLI/batch failing after ACCEPT."""
+    scenario = _scenario(tmp_path)
+
+    class BoomOnce(FakeLab):
+        def rebuild(self, scenario: Scenario) -> None:
+            raise RuntimeError("configure exit 77")
+
+    failed_orch, _, settings = _orch(tmp_path, BoomOnce())
+    first = failed_orch.run(scenario, source_hash="src1", resume=False)
+    assert first.final_outcome == ValidateOutcome.ERROR
+    assert any("configure exit 77" in e for e in first.errors)
+
+    second = Orchestrator(
+        FakeLab([ValidateOutcome.ACCEPT]),
+        FakeRepair(),
+        failed_orch.store,
+        settings,
+    ).run(scenario, source_hash="src1", resume=True)
+    assert second.final_outcome == ValidateOutcome.ACCEPT
+    assert second.plausible is True
+    assert second.errors == []
+
+
 def test_failed_refine_counts_llm_call(tmp_path: Path) -> None:
     """Issue 7: provider failure after invoke still increments llm_calls."""
 

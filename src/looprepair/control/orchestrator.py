@@ -386,3 +386,7 @@ class Orchestrator:
     def _apply_final(report: RunReport, validate: ValidateResult) -> None:
         report.final_outcome = validate.outcome
         report.plausible = validate.outcome == ValidateOutcome.ACCEPT
+        # Live `errors` drive CLI/batch failure. A completed non-ERROR outcome
+        # supersedes exception strings seeded from an earlier failed resume.
+        if validate.outcome != ValidateOutcome.ERROR:
+            report.errors = []
