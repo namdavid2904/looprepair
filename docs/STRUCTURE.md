@@ -3,27 +3,30 @@
 ```
 looprepair/
 ├── docs/
-│   ├── TEAM.md            # who owns what
-│   ├── STRUCTURE.md       # this file
-│   ├── CONTROL.md         # orchestrator, CLI, resume, fingerprints
-│   ├── LAB_ADAPTER.md     # DockerLab and guide signals
-│   ├── REPAIR_ENGINE.md   # generate, refine, location prediction, OpenAI
-│   ├── EXPERIMENTS.md     # offline evaluation suite
-│   └── reproduce.md       # regenerate final-report tables
+│   ├── diagrams/
+│   │   ├── architecture.md   # package diagram
+│   │   └── workflow.md       # stage, predict, ranking, resume
+│   ├── TEAM.md               # who owns what
+│   ├── STRUCTURE.md          # this file
+│   ├── CONTROL.md            # orchestrator, CLI, resume, fingerprints
+│   ├── LAB_ADAPTER.md        # DockerLab and guide signals
+│   ├── REPAIR_ENGINE.md      # generate, refine, location prediction, OpenAI
+│   ├── EXPERIMENTS.md        # offline evaluation suite
+│   └── reproduce.md          # regenerate final-report tables
 ├── src/looprepair/
-│   ├── contracts/         # shared schemas (Nam leads, team agrees)
-│   ├── cli/               # Nam: commands and adapter registry
-│   ├── control/           # Nam: FSM, checkpoints, report
-│   ├── lab/               # Batuhan: Docker rebuild, analyze, guide
-│   ├── repair/            # Gaurang: base generate/refine, OpenAI, ranking
-│   │                      # Nam: location_predict path and two-call engine wiring
-│   ├── validation/        # Aarya: apply patch and PoV checks
-│   └── platform/          # Gaurang: campaigns and metrics
-├── prompts/               # shared prompt text (record upstream commit when copying)
+│   ├── contracts/            # shared schemas (Nam leads, team agrees)
+│   ├── cli/                  # Nam: commands and adapter registry
+│   ├── control/              # Nam: FSM, checkpoints, report
+│   ├── lab/                  # Batuhan: Docker rebuild, analyze, guide
+│   ├── repair/               # Gaurang: base generate/refine, OpenAI, ranking
+│   │                         # Nam: location_predict path and two-call engine wiring
+│   ├── validation/           # Aarya: apply patch and PoV checks
+│   └── platform/             # Gaurang: campaigns and metrics
+├── prompts/                  # shared prompt text (record upstream commit when copying)
 ├── experiments/
-│   └── final-report-runs/ # committed smoke and RQ artifacts
-├── tests/                 # mirrors package names
-└── runs/                  # local outputs (gitignored when used)
+│   └── final-report-runs/    # committed smoke and RQ artifacts
+├── tests/                    # mirrors package names
+└── runs/                     # local outputs (gitignored when used)
 ```
 
 ## Data flow
@@ -36,3 +39,5 @@ control (Nam)
   → report.json
   → platform (Gaurang) when importing runs into campaign tables
 ```
+
+Diagrams with Mermaid graphs: [diagrams/architecture.md](diagrams/architecture.md), [diagrams/workflow.md](diagrams/workflow.md).

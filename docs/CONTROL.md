@@ -58,6 +58,8 @@ Dollar accounting uses distinct provider operation ids ending in `-locpred` and 
 
 ## Related documents
 
+- [diagrams/architecture.md](diagrams/architecture.md) for package diagram
+- [diagrams/workflow.md](diagrams/workflow.md) for stage, predict, ranking, and resume graphs
 - [TEAM.md](TEAM.md) for ownership
 - [STRUCTURE.md](STRUCTURE.md) for layout
 - [reproduce.md](reproduce.md) for regenerating report tables
