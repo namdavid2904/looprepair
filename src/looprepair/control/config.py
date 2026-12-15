@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     resume_by_default: bool = True
     model_name: str | None = None
     experiment_id: str | None = None
+    location_prediction: bool = False
+    trace_ranking: bool = False
 
     def config_fingerprint(self) -> str:
         """Canonical fingerprint for analysis_cache_key and RunReport (no secrets).

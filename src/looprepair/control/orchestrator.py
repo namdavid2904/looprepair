@@ -21,6 +21,7 @@ from looprepair.control.config import Settings
 from looprepair.control.errors import ArtifactError
 from looprepair.control.measurements import reconcile_llm_calls
 from looprepair.control.policy import should_refine, should_stop_after_validate
+from looprepair.control.predict_checkpoint import StorePredictCheckpoint
 from looprepair.lab.base import LabAdapter
 from looprepair.repair.base import RepairAdapter
 
@@ -305,6 +306,11 @@ class Orchestrator:
             return n, None, candidate, validate, True
         return n + 1, None, candidate, validate, False
 
+    def _bind_predict_checkpoint(self, scenario: Scenario) -> None:
+        binder = getattr(self.repair, "bind_predict_checkpoint", None)
+        if callable(binder):
+            binder(StorePredictCheckpoint(self.store, scenario))
+
     def _generate_attempt(
         self,
         scenario: Scenario,
@@ -313,6 +319,7 @@ class Orchestrator:
         report: RunReport,
     ) -> tuple[Candidate, ValidateResult]:
         def _gen() -> Candidate:
+            self._bind_predict_checkpoint(scenario)
             self._record_llm_call(scenario, attempt, "generate", report)
             try:
                 cand = self.repair.generate(scenario, analyze, attempt=attempt)
@@ -347,6 +354,7 @@ class Orchestrator:
             return None
 
         def _ref() -> Candidate:
+            self._bind_predict_checkpoint(scenario)
             self._record_llm_call(scenario, attempt, "refine", report)
             try:
                 cand = self.repair.refine(

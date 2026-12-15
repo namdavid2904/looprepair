@@ -41,7 +41,7 @@ from looprepair.platform.experiment_budget import (
 )
 from looprepair.platform.experiments import ModelSettings
 from looprepair.repair.base import RepairAdapter
-from looprepair.repair.engine import EngineSettings, RepairEngine, RepairInput
+from looprepair.repair.engine import EngineSettings, Features, RepairEngine, RepairInput
 from looprepair.repair.openai_provider import OpenAIProvider, OpenAISettings
 from looprepair.repair.provider import MODEL_SNAPSHOT, MockProvider, RepairError
 from looprepair.validation import DockerRunner, ValidationEngine
@@ -208,10 +208,20 @@ def _build_fake(ctx: RepairBuildContext) -> RepairAdapter:
     return FakeRepair()
 
 
+def _engine_settings(ctx: RepairBuildContext) -> EngineSettings:
+    return EngineSettings(
+        max_attempts=ctx.settings.max_attempts,
+        features=Features(
+            location_prediction=ctx.settings.location_prediction,
+            trace_ranking=ctx.settings.trace_ranking,
+        ),
+    )
+
+
 def _build_mock(ctx: RepairBuildContext) -> RepairAdapter:
     _require_pairing(ctx, "mock")
     return RepairEngine(
-        EngineSettings(max_attempts=ctx.settings.max_attempts),
+        _engine_settings(ctx),
         MockProvider(_mock_response_from_bug(ctx.repair_input_path)),
         _approved_lookup(ctx.repair_input_path, ctx.project, ctx.vul_id),
     )
@@ -256,7 +266,7 @@ def _build_openai(ctx: RepairBuildContext) -> RepairAdapter:
     # Ensure approved input + path exist before any paid dispatch.
     lookup = _approved_lookup(ctx.repair_input_path, ctx.project, ctx.vul_id)
     return RepairEngine(
-        EngineSettings(max_attempts=ctx.settings.max_attempts),
+        _engine_settings(ctx),
         provider,
         lookup,
     )
