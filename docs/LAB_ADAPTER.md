@@ -4,6 +4,8 @@
 `fino2020/looprepair:v1.0` container. `looprepair.lab.ranking` ranks failing patches from the
 `GuideSignals` it returns. Tests need no Docker, KLEE or network.
 
+`DockerLab` is available as a Python component. The CLI still registers only the fake lab, and maintainers need to review DockerLab registration, validator construction, and shared configuration before production use. The measured results below are historical lab evidence.
+
 | `LabAdapter` method | Implementation |
 |---|---|
 | `rebuild` | container `lab_ctl.py rebuild` (upstream `Scenario.rebuild(prebuild=True)`) |

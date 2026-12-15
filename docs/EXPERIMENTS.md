@@ -72,6 +72,8 @@ The control-plane artifact writer keeps schema version 2 explicit and lists meas
 
 On resume, the orchestrator writes through `ArtifactStore.save_report`. LLM call counts come from the attempt ledger or an attested prior report. When earlier checkpointed work has no elapsed measurement, the cumulative wall-clock value stays unavailable and per-stage timings remain in the report.
 
+Report identity must match the artifact directory. A resume with a different attested configuration requires a new run ID. Use a new run ID for source changes as well. The analysis cache checks the source hash, while repair attempt checkpoints are scoped to the run ID. The control-plane ledger counts generate and refine invocations. Provider request and retry totals are separate measurements. Confirm that both runners count the same events before pairing RQ4 call counts.
+
 ```bash
 python -m looprepair.platform.experiment_cli \
   --config experiments/out/config/phase2.toml --mode import --run-id phase2-records \
@@ -112,18 +114,18 @@ The suite never loads `.env` or dispatches API requests. For the separate provid
 
 ## Dependencies and Phase 2 handoff
 
-This review pass is based on master at `4458f93`, which includes the v2 control store from PR #6 and the validation engine from PR #4. Lab PR #2 at `e2b32e4` provides setup scripts and historical evidence. PR #7 at `3d20a89` provides a ranking function for `GuideSignals`. The concrete control-plane runner, lab invocation, and genuine matched conditions remain pending.
+The control orchestrator and CLI, validation engine, DockerLab component, and ranking helpers are merged. Offline tests exercise the v2 handoff from run-scoped checkpoints through report import and SQLite. The production CLI still needs DockerLab registration and validator construction. Recorded campaigns require producer evidence for the selected model, effective features, validation policy, artifact references, and matched conditions.
 
 | Experiments | Owner and interface | Missing evidence or integration | Verification after integration |
 | --- | --- | --- | --- |
-| 1, 2, 4, 5 | Nam, `looprepair.control` | The orchestrator emits v2 reports and resumes checkpoints. Recorded campaign integration still needs the producer envelope with timing scope, model evidence, and recovery observations. | Import a representative existing recorded report, confirm case identity and output coverage, then rerun `pytest -q tests/platform`. |
+| 1, 2, 4, 5 | Nam, `looprepair.cli` and `looprepair.control` | Register DockerLab after joint review. The producer envelope also needs timing scope, model evidence, and recovery observations. | Import a representative existing recorded report, confirm case identity and output coverage, then rerun `pytest -q tests/platform`. |
 | 1, 2, 4, 5 | Batuhan and Aarya, `LabAdapter` and validation artifacts | A shared-contract validation record attesting the baseline, compilation and all original PoVs, with a persistent artifact ID. The historical lab evidence has differing baselines and does not supply this end-to-end report. | Exercise acceptance, unsuccessful repair, invalid baseline and timeout records through the import CLI. |
 | 1, 2, 4, 5 | Repair owner with Nam, `RepairAdapter` plus model accounting | Provider model, usage, and iteration evidence. The interface currently exposes one candidate per call and lacks the paper’s five-candidate round policy. | Verify producer evidence against the frozen plan and confirm retries and usage are accounted for by the shared budget ledger. |
-| 3, 4 | Aarya and human reviewers, artifact store and evaluation | Stable candidate IDs, patch digests, developer-fix references, and actual independent verdicts and adjudication. | Supply one complete evidence bundle and inspect the packet and review decisions. |
+| 3, 4 | Aarya and human reviewers, artifact store and evaluation | Stable candidate IDs, patch digests, developer-fix references, and actual independent verdicts and adjudication. Review the candidate ID normalization collision noted in PR #7 before exporting production validation evidence. | Supply one complete evidence bundle and inspect the packet and review decisions. |
 | 4 | Batuhan with the repair owner, localization/ranking controls | Explicit effective flags and verified fallback semantics for all four variants. Current protocols lack switches and the upstream publication does not specify enough to reproduce the fallback reliably. | Check effective flag attestations across all arms, including rejection of a mismatch. |
 | 5 | Nam with lab and repair owners, upstream runner provenance | Comparable conditions for the upstream controller, an adaptation revision if required, and real checkpoint/interruption measurements. Upstream documents an x86-oriented environment and model values in source. | Import matched steady and recovery evidence and verify compatibility, coverage, and timing denominators before drawing conclusions. |
 
-Repository ownership follows `docs/TEAM.md` and `docs/STRUCTURE.md`. The proposal names individual contributors and the repository assigns control, lab, repair and platform folders by role. This feature lives in `looprepair.platform` with matching tests; existing teammate packages and contracts required no edits. No genuine experiment, reviewer verdict, or paid request was produced during Phase 1.
+Repository ownership follows [TEAM.md](TEAM.md) and [STRUCTURE.md](STRUCTURE.md). The offline integration checks produce synthetic evidence only. The historical lab measurements and prior provider connectivity receipt remain in their respective guides.
 
 ## Requirements map
 

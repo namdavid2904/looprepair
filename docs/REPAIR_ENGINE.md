@@ -51,20 +51,10 @@ make lint test
 ruff format --check src/looprepair/repair tests/repair
 ```
 
-Four compatibility tests require the independent experiment package. A fifth also uses the run-scoped artifact store from validation PR #4. The combined check on macOS collected the local process-driving validation tests. Their existing prerequisite guard skipped them because GNU `timeout` was absent. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4)
+The five compatibility tests now run from the merged tree. They use the SQLite budget, simulated provider replies, and the run-scoped artifact interfaces. Four local validation tests use the existing GNU `timeout` prerequisite guard. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4)
 
 ```bash
-integration_dir="$(mktemp -d /tmp/looprepair-combined.XXXXXX)"
-git worktree add --detach "$integration_dir" feat/repair-engine
-git diff --binary origin/master...feat/experiment-suite \
-  | git -C "$integration_dir" apply
-(
-  cd "$integration_dir"
-  python3.11 -m venv .venv
-  .venv/bin/python -m pip install -e '.[dev]'
-  .venv/bin/python -m pytest -ra tests/repair/test_experiment_integration.py
-  .venv/bin/ruff check src tests
-)
+python -m pytest -ra tests/repair/test_experiment_integration.py
 ```
 
 ## Handoff for Nam
@@ -148,7 +138,7 @@ The single-request reservation was $0.019205 within the authorized $0.25 suballo
 
 ## Experiment integration
 
-Master at `d7c356c` includes the v2 contracts, checkpoint store, PR #9 orchestrator, and lab scripts and historical results from PR #2. Production ranking still needs a concrete lab producer and runtime wiring. PR #4 supplies the run-scoped validation and artifact interfaces. PR #3 supplies v2 evidence import and campaign reporting. [Orchestrator PR #9](https://github.com/namdavid2904/looprepair/pull/9) · [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4) · [Experiment PR #3](https://github.com/namdavid2904/looprepair/pull/3)
+The merged orchestrator accepts typed guide signals, and DockerLab provides a concrete producer. The CLI still needs DockerLab registration and validator construction. The orchestrator and repair adapter do not yet connect production candidate ranking or location prediction. [Orchestrator PR #9](https://github.com/namdavid2904/looprepair/pull/9) · [DockerLab PR #8](https://github.com/namdavid2904/looprepair/pull/8)
 
 | Experiment | Ready now | Dependency before genuine execution or interpretation |
 | --- | --- | --- |
@@ -158,6 +148,6 @@ Master at `d7c356c` includes the v2 contracts, checkpoint store, PR #9 orchestra
 | 4. Ablation | Four planned arms and explicit errors for unsupported location and ranking options in this adapter | The location and ranking producers must supply verified fallback behavior and attest to both effective flags. PR #3 rejects partial attestations. Nam enforces otherwise identical conditions. |
 | 5. Runners | Planned paired metrics, model usage, and an immutable upstream image reference | Nam records comparable setup, case timing, and checkpoint outcomes. Both producers must attest to matching conditions and disclose their runner provenance before paired inference. |
 
-In PR #3, map `Candidate.metadata["usage"]` fields `actual_model`, `input_tokens`, `output_tokens`, `retries`, and `estimated_cost_microdollars` to the observation’s `Usage` object after aggregating all attempts. Map `requests` to `RunReport.llm_calls`. Attach unresolved reservations separately in the originating telemetry. Pass `candidate_id` and `attempt` to `CandidateEvidence` along with the persisted patch digest and artifact references. Populate `effective_features` from actual producers. Unavailable evidence remains unavailable in Phase 1 reporting.
+For experiment import, map `Candidate.metadata["usage"]` fields `actual_model`, `input_tokens`, `output_tokens`, `retries`, and `estimated_cost_microdollars` to the observation’s `Usage` object after aggregating attempts. Keep provider request counts and unresolved reservations in the originating telemetry. The orchestrator’s `RunReport.llm_calls` counts adapter invocations and can differ from the provider request count. Pass `candidate_id` and `attempt` to `CandidateEvidence` along with the persisted patch digest and artifact references. Populate `effective_features` from actual producers. Unavailable evidence remains unavailable in Phase 1 reporting.
 
 Before interpreting genuine results, obtain one complete provenance and validation record per eligible case, verify the plan and output mappings, and reconcile all requests with Phase 1 accounting. Keep genuine, blocked, skipped, and mock observations distinct. The combined fixture tests verify that PR #3 rejects mock evidence when import requires recorded evidence.

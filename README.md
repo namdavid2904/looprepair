@@ -2,14 +2,19 @@
 
 CS 520 team repo for replicating and extending the ICSE 2026 LoopRepair paper (VulnLoc+).
 
-Installable Python package with shared contracts and adapter Protocols. Control-plane implementation continues on `looprepair/control-plane`.
+Installable Python package with a control-plane CLI, run-scoped checkpoints, typed lab and repair adapters, and an offline evaluation suite.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 make test
 make lint
+looprepair smoke-status
 ```
+
+`smoke-status` exercises the orchestrator with fake adapters in a temporary directory. The `repair` and `batch` commands label fake lab outcomes as `validation=synthetic`. The CLI has a fake lab backend. `DockerLab` exists in the lab package and still needs maintainer-owned CLI registration and validation wiring.
+
+For `repair` and `batch`, exit `0` means there was no infrastructure error, even if no plausible candidate was found. Exit `1` indicates a run infrastructure failure, and exit `2` indicates invalid configuration or input. Use a new run ID when the source or configuration changes so the prior run stays available for audit.
 
 ## Evaluation suite
 

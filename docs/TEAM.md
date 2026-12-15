@@ -2,7 +2,7 @@
 
 Four people. One owner per folder. Others may help; the owner merges and explains that part in the writeup.
 
-## P0 — Control plane
+## P0 — Control plane (Nam)
 
 **Folders:** `src/looprepair/control/`, leads `src/looprepair/contracts/`, tests in `tests/control/`
 
@@ -17,9 +17,9 @@ Four people. One owner per folder. Others may help; the owner merges and explain
 - Docker / KLEE / PoV execution
 - Prompts or patch generation
 
-## P1 — Lab / validation
+## P1 — Lab and validation (Batuhan and Aarya)
 
-**Folders:** `src/looprepair/lab/`, tests in `tests/lab/`
+**Folders:** `src/looprepair/lab/` and `tests/lab/` (Batuhan), `src/looprepair/validation/` and `tests/validation/` (Aarya)
 
 **Owns**
 - Using Docker image `fino2020/looprepair:v1.0`
@@ -31,27 +31,27 @@ Four people. One owner per folder. Others may help; the owner merges and explain
 - Stage machine / budgets
 - LLM prompts
 
-## P2 — Repair / LLM
+## P2 — Repair / LLM (Gaurang)
 
 **Folders:** `src/looprepair/repair/`, `prompts/`, tests in `tests/repair/`
 
 **Owns**
-- Extracting the vulnerable function
-- Prompt files (copy from upstream; record commit)
+- Consuming caller-approved function text
+- Repair prompts and their provenance
 - Generate and refine via the model
-- Ranking failing patches with signals from lab
+- Consuming typed guide signals from lab
 
 **Does not own**
 - Global attempt budget (control sets that)
 - Running the crash test
 
-## P3 — Platform / eval
+## P3 — Platform / eval (Gaurang)
 
 **Folders:** `src/looprepair/platform/`, `docs/`, tests in `tests/platform/`
 
 **Owns**
 - Reproduce instructions and experiment tables
-- CI when the team adds it
+- Offline evaluation and compatibility checks
 - Aggregating `report.json` into RQ metrics
 - RQ2 review scheduling (two reviewers + tie-break)
 
@@ -68,7 +68,7 @@ Four people. One owner per folder. Others may help; the owner merges and explain
 
 ## CI and quality bar
 
-- PR CI runs `ruff` + `pytest` only. No Docker, no live LLM, no network beyond PyPI.
+- PR CI installs development dependencies and runs `looprepair smoke-status`, `ruff`, and `pytest`. Tests use offline fixtures and test doubles.
 - Contracts in `src/looprepair/contracts/` are frozen: change only with agreement across packages that import them.
 - Prefer fail-loud errors and typed reports over silent skips.
 - After `ci` is green on `master`, require the `ci` check on PRs into `master`.
