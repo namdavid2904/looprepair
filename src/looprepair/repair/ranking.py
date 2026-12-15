@@ -13,11 +13,12 @@ if TYPE_CHECKING:
 
 
 ScoreMode = Literal["tsc", "taint_log_lines"]
-
-TSC_KEY = "tsc"
-UNIQUE_STATEMENTS_KEY = "unique_taint_statements"
-TOTAL_STATEMENTS_KEY = "total_statements"
-TAINT_LOG_LINES_KEY = "taint_log_lines"
+SkipReason = Literal[
+    "cwe_mismatch",
+    "sink_mismatch",
+    "unscorable",
+    "below_top_k",
+]
 
 
 @dataclass(frozen=True)
@@ -57,12 +58,27 @@ class RankedCandidate:
     score: float
 
 
+@dataclass(frozen=True)
+class SkippedCandidate:
+    candidate_id: str
+    reason: SkipReason
+
+
+@dataclass(frozen=True)
+class RankingReport:
+    ranked: list[RankedCandidate]
+    skipped: list[SkippedCandidate]
+
+
 def _candidate_id(candidate: Candidate) -> str:
     supplied_id = candidate.metadata.get("candidate_id")
-    if isinstance(supplied_id, str) and supplied_id:
+    if isinstance(supplied_id, str) and supplied_id.strip():
         return supplied_id
 
-    identity = f"{candidate.attempt}:{candidate.patched_function}"
+    identity = (
+        f"{candidate.attempt}:{candidate.start_line}:{candidate.end_line}:"
+        f"{candidate.patched_function}"
+    )
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
@@ -75,28 +91,20 @@ def _number(value: object) -> float | None:
 
 
 def _score(signals: GuideSignals, mode: ScoreMode) -> float | None:
-    metadata = signals.metadata
-
     if mode == "taint_log_lines":
-        lines = _number(metadata.get(TAINT_LOG_LINES_KEY))
+        lines = _number(signals.taint_log_lines)
         if lines is None or lines < 0 or not lines.is_integer():
             return None
         return lines
 
-    direct_tsc = _number(metadata.get(TSC_KEY))
-    if direct_tsc is not None:
-        return direct_tsc if 0 <= direct_tsc <= 1 else None
+    direct_tsc = _number(signals.tsc)
+    if direct_tsc is not None and 0 <= direct_tsc <= 1:
+        return direct_tsc
 
-    unique = _number(metadata.get(UNIQUE_STATEMENTS_KEY))
-    total = _number(metadata.get(TOTAL_STATEMENTS_KEY))
+    unique = _number(signals.unique_taint_statements)
+    total = _number(signals.total_statements)
 
-    if (
-        unique is None
-        or total is None
-        or total <= 0
-        or unique < 0
-        or unique > total
-    ):
+    if unique is None or total is None or total <= 0 or unique < 0 or unique > total:
         return None
 
     return unique / total
@@ -106,9 +114,7 @@ def _same_sink(left: str | None, right: str | None) -> bool:
     if not left or not right:
         return False
 
-    return " ".join(left.casefold().split()) == " ".join(
-        right.casefold().split()
-    )
+    return " ".join(left.casefold().split()) == " ".join(right.casefold().split())
 
 
 def rank_candidates(
@@ -117,36 +123,52 @@ def rank_candidates(
     *,
     expected_cwe: str | None = None,
     expected_sink: str | None = None,
-) -> list[RankedCandidate]:
-    ranked: list[RankedCandidate] = []
+) -> RankingReport:
+    if config.sink_check and (expected_sink is None or not expected_sink.strip()):
+        raise ValueError("expected_sink is required when sink_check is enabled")
 
-    for item in items:
+    candidate_ids = [_candidate_id(item.candidate) for item in items]
+    if len(candidate_ids) != len(set(candidate_ids)):
+        raise ValueError("candidate_id values must be unique within a ranking batch")
+
+    ranked: list[RankedCandidate] = []
+    skipped: list[SkippedCandidate] = []
+
+    for item, candidate_id in zip(items, candidate_ids, strict=True):
         signals = item.signals
+        reason: SkipReason | None = None
 
         if expected_cwe is not None and (
             signals.cwe is None or signals.cwe.strip().casefold() != expected_cwe.strip().casefold()
         ):
-            continue
+            reason = "cwe_mismatch"
+        elif config.sink_check and not _same_sink(signals.sink, expected_sink):
+            reason = "sink_mismatch"
 
-        if (
-            config.sink_check
-            and expected_sink is not None
-            and not _same_sink(signals.sink, expected_sink)
-        ):
+        if reason is not None:
+            skipped.append(SkippedCandidate(candidate_id, reason))
             continue
 
         score = _score(signals, config.score_mode)
         if score is None:
+            skipped.append(SkippedCandidate(candidate_id, "unscorable"))
             continue
 
         ranked.append(
             RankedCandidate(
                 candidate=item.candidate,
                 signals=signals,
-                candidate_id=_candidate_id(item.candidate),
+                candidate_id=candidate_id,
                 score=score,
             )
         )
 
     ranked.sort(key=lambda result: (-result.score, result.candidate_id))
-    return ranked[: config.keep_k]
+
+    selected = ranked[: config.keep_k]
+    for item in ranked[config.keep_k :]:
+        skipped.append(SkippedCandidate(item.candidate_id, "below_top_k"))
+
+    skipped.sort(key=lambda item: (item.candidate_id, item.reason))
+
+    return RankingReport(ranked=selected, skipped=skipped)

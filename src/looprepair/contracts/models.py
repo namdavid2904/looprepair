@@ -68,11 +68,15 @@ class ValidateResult(BaseModel):
 
 
 class GuideSignals(BaseModel):
-    """Compact ranking signals from lab (no raw taint logs)."""
+    """Compact CWE / sink / taint signals used for ranking."""
 
     cwe: str | None = None
     sink: str | None = None
     taint_summary: str | None = None
+    tsc: float | None = Field(default=None, ge=0.0, le=1.0)
+    unique_taint_statements: int | None = Field(default=None, ge=0)
+    total_statements: int | None = Field(default=None, ge=0)
+    taint_log_lines: int | None = Field(default=None, ge=0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

@@ -1,3 +1,6 @@
+import pytest
+from pydantic import ValidationError
+
 from looprepair.contracts.models import Candidate, GuideSignals
 from looprepair.repair.ranking import (
     RankingConfig,
@@ -6,8 +9,9 @@ from looprepair.repair.ranking import (
 )
 
 
-def make_item(candidate_id: str, score: float, *, cwe: str = "CWE-119",
-              sink: str = "memcpy") -> RankingItem:
+def make_item(
+    candidate_id: str, score: float, *, cwe: str = "CWE-119", sink: str = "memcpy"
+) -> RankingItem:
     candidate = Candidate(
         patched_function=f"void repaired_{candidate_id}() {{}}",
         attempt=1,
@@ -16,7 +20,7 @@ def make_item(candidate_id: str, score: float, *, cwe: str = "CWE-119",
     signals = GuideSignals(
         cwe=cwe,
         sink=sink,
-        metadata={"tsc": score},
+        tsc=score,
     )
     return RankingItem(candidate=candidate, signals=signals)
 
@@ -27,9 +31,9 @@ def test_tsc_ranks_higher_score_first():
         make_item("candidate-b", 0.8),
     ]
 
-    ranked = rank_candidates(items, RankingConfig(keep_k=2))
+    report = rank_candidates(items, RankingConfig(keep_k=2))
 
-    assert [item.candidate_id for item in ranked] == [
+    assert [item.candidate_id for item in report.ranked] == [
         "candidate-b",
         "candidate-a",
     ]
@@ -42,10 +46,10 @@ def test_keep_k_limits_number_of_results():
         make_item("candidate-c", 0.5),
     ]
 
-    ranked = rank_candidates(items, RankingConfig(keep_k=2))
+    report = rank_candidates(items, RankingConfig(keep_k=2))
 
-    assert len(ranked) == 2
-    assert [item.candidate_id for item in ranked] == [
+    assert len(report.ranked) == 2
+    assert [item.candidate_id for item in report.ranked] == [
         "candidate-b",
         "candidate-c",
     ]
@@ -55,17 +59,17 @@ def test_upstream_mode_uses_taint_log_lines():
     items = [
         RankingItem(
             candidate=make_item("candidate-a", 0.9).candidate,
-            signals=GuideSignals(metadata={"taint_log_lines": 10}),
+            signals=GuideSignals(taint_log_lines=10),
         ),
         RankingItem(
             candidate=make_item("candidate-b", 0.1).candidate,
-            signals=GuideSignals(metadata={"taint_log_lines": 100}),
+            signals=GuideSignals(taint_log_lines=100),
         ),
     ]
 
-    ranked = rank_candidates(items, RankingConfig.upstream())
+    report = rank_candidates(items, RankingConfig.upstream())
 
-    assert [item.candidate_id for item in ranked] == [
+    assert [item.candidate_id for item in report.ranked] == [
         "candidate-b",
         "candidate-a",
     ]
@@ -77,13 +81,13 @@ def test_expected_cwe_rejects_mismatch():
         make_item("candidate-b", 0.5, cwe="CWE-119"),
     ]
 
-    ranked = rank_candidates(
+    report = rank_candidates(
         items,
         RankingConfig(),
         expected_cwe="CWE-119",
     )
 
-    assert [item.candidate_id for item in ranked] == ["candidate-b"]
+    assert [item.candidate_id for item in report.ranked] == ["candidate-b"]
 
 
 def test_paper_mode_rejects_sink_mismatch():
@@ -92,31 +96,32 @@ def test_paper_mode_rejects_sink_mismatch():
         make_item("candidate-b", 0.5, sink="memcpy"),
     ]
 
-    ranked = rank_candidates(
+    report = rank_candidates(
         items,
         RankingConfig.paper(),
         expected_sink="memcpy",
     )
 
-    assert [item.candidate_id for item in ranked] == ["candidate-b"]
+    assert [item.candidate_id for item in report.ranked] == ["candidate-b"]
 
 
-def test_missing_or_invalid_score_is_skipped():
+def test_missing_score_is_skipped():
     items = [
         RankingItem(
             candidate=make_item("candidate-a", 0.1).candidate,
-            signals=GuideSignals(metadata={}),
-        ),
-        RankingItem(
-            candidate=make_item("candidate-b", 0.1).candidate,
-            signals=GuideSignals(metadata={"tsc": float("nan")}),
+            signals=GuideSignals(),
         ),
         make_item("candidate-c", 0.4),
     ]
 
-    ranked = rank_candidates(items, RankingConfig(keep_k=2))
+    report = rank_candidates(items, RankingConfig(keep_k=2))
 
-    assert [item.candidate_id for item in ranked] == ["candidate-c"]
+    assert [item.candidate_id for item in report.ranked] == ["candidate-c"]
+
+
+def test_nan_tsc_is_rejected_by_contract():
+    with pytest.raises(ValidationError):
+        GuideSignals(tsc=float("nan"))
 
 
 def test_ties_are_broken_by_candidate_id():
@@ -125,9 +130,9 @@ def test_ties_are_broken_by_candidate_id():
         make_item("candidate-a", 0.5),
     ]
 
-    ranked = rank_candidates(items, RankingConfig(keep_k=2))
+    report = rank_candidates(items, RankingConfig(keep_k=2))
 
-    assert [item.candidate_id for item in ranked] == [
+    assert [item.candidate_id for item in report.ranked] == [
         "candidate-a",
         "candidate-z",
     ]
@@ -147,62 +152,32 @@ def test_invalid_score_mode_is_rejected():
         RankingConfig(score_mode="invalid")
 
 
-def test_tsc_outside_zero_to_one_is_skipped():
-    items = [
-        make_item("candidate-a", 1.2),
-        make_item("candidate-b", -0.1),
-        make_item("candidate-c", 0.7),
-    ]
-
-    ranked = rank_candidates(items, RankingConfig())
-
-    assert [item.candidate_id for item in ranked] == ["candidate-c"]
+@pytest.mark.parametrize("score", [1.2, -0.1])
+def test_tsc_outside_zero_to_one_is_rejected(score):
+    with pytest.raises(ValidationError):
+        GuideSignals(tsc=score)
 
 
 def test_tsc_ratio_with_unique_greater_than_total_is_skipped():
     candidate = make_item("candidate-a", 0.1).candidate
-    signals = GuideSignals(
-        metadata={
-            "unique_taint_statements": 120,
-            "total_statements": 100,
-        }
-    )
+    signals = GuideSignals(unique_taint_statements=120, total_statements=100)
 
-    ranked = rank_candidates(
+    report = rank_candidates(
         [RankingItem(candidate=candidate, signals=signals)],
         RankingConfig(),
     )
 
-    assert ranked == []
+    assert report.ranked == []
 
 
-def test_tsc_ratio_with_negative_unique_is_skipped():
-    candidate = make_item("candidate-a", 0.1).candidate
-    signals = GuideSignals(
-        metadata={
-            "unique_taint_statements": -5,
-            "total_statements": 100,
-        }
-    )
-
-    ranked = rank_candidates(
-        [RankingItem(candidate=candidate, signals=signals)],
-        RankingConfig(),
-    )
-
-    assert ranked == []
+def test_tsc_ratio_with_negative_unique_is_rejected():
+    with pytest.raises(ValidationError):
+        GuideSignals(unique_taint_statements=-5, total_statements=100)
 
 
-def test_negative_taint_log_lines_is_skipped():
-    candidate = make_item("candidate-a", 0.1).candidate
-    signals = GuideSignals(metadata={"taint_log_lines": -10})
-
-    ranked = rank_candidates(
-        [RankingItem(candidate=candidate, signals=signals)],
-        RankingConfig.upstream(),
-    )
-
-    assert ranked == []
+def test_negative_taint_log_lines_is_rejected():
+    with pytest.raises(ValidationError):
+        GuideSignals(taint_log_lines=-10)
 
 
 def test_boolean_keep_k_is_rejected():
@@ -212,16 +187,9 @@ def test_boolean_keep_k_is_rejected():
         RankingConfig(keep_k=True)
 
 
-def test_fractional_taint_log_lines_is_skipped():
-    candidate = make_item("candidate-a", 0.1).candidate
-    signals = GuideSignals(metadata={"taint_log_lines": 12.5})
-
-    ranked = rank_candidates(
-        [RankingItem(candidate=candidate, signals=signals)],
-        RankingConfig.upstream(),
-    )
-
-    assert ranked == []
+def test_fractional_taint_log_lines_is_rejected():
+    with pytest.raises(ValidationError):
+        GuideSignals(taint_log_lines=12.5)
 
 
 def test_expected_cwe_ignores_surrounding_whitespace():
@@ -229,10 +197,151 @@ def test_expected_cwe_ignores_surrounding_whitespace():
         make_item("candidate-a", 0.9, cwe=" CWE-119 "),
     ]
 
-    ranked = rank_candidates(
+    report = rank_candidates(
         items,
         RankingConfig(),
         expected_cwe="CWE-119",
     )
 
-    assert [item.candidate_id for item in ranked] == ["candidate-a"]
+    assert [item.candidate_id for item in report.ranked] == ["candidate-a"]
+
+
+def test_tsc_ratio_ranks_candidates():
+    candidate_a = make_item("candidate-a", 0.1).candidate
+    candidate_b = make_item("candidate-b", 0.1).candidate
+
+    items = [
+        RankingItem(
+            candidate=candidate_a,
+            signals=GuideSignals(
+                unique_taint_statements=2,
+                total_statements=10,
+            ),
+        ),
+        RankingItem(
+            candidate=candidate_b,
+            signals=GuideSignals(
+                unique_taint_statements=8,
+                total_statements=10,
+            ),
+        ),
+    ]
+
+    report = rank_candidates(items, RankingConfig(keep_k=2))
+
+    assert [item.candidate_id for item in report.ranked] == [
+        "candidate-b",
+        "candidate-a",
+    ]
+    assert [item.score for item in report.ranked] == [0.8, 0.2]
+
+
+def test_skipped_cwe_candidate_has_structured_reason():
+    report = rank_candidates(
+        [make_item("candidate-a", 0.9, cwe="CWE-120")],
+        RankingConfig(),
+        expected_cwe="CWE-119",
+    )
+
+    assert report.ranked == []
+    assert len(report.skipped) == 1
+    assert report.skipped[0].candidate_id == "candidate-a"
+    assert report.skipped[0].reason == "cwe_mismatch"
+
+
+def test_skipped_sink_candidate_has_structured_reason():
+    report = rank_candidates(
+        [make_item("candidate-a", 0.9, sink="strcpy")],
+        RankingConfig.paper(),
+        expected_sink="memcpy",
+    )
+
+    assert report.ranked == []
+    assert len(report.skipped) == 1
+    assert report.skipped[0].reason == "sink_mismatch"
+
+
+def test_unscorable_candidate_has_structured_reason():
+    item = RankingItem(
+        candidate=make_item("candidate-a", 0.1).candidate,
+        signals=GuideSignals(),
+    )
+
+    report = rank_candidates([item], RankingConfig())
+
+    assert report.ranked == []
+    assert len(report.skipped) == 1
+    assert report.skipped[0].reason == "unscorable"
+
+
+def test_paper_mode_requires_expected_sink():
+    with pytest.raises(ValueError, match="expected_sink is required"):
+        rank_candidates([], RankingConfig.paper())
+
+
+def test_fallback_candidate_ids_include_line_range():
+    candidates = [
+        Candidate(
+            patched_function="void repaired() {}",
+            start_line=10,
+            end_line=15,
+            attempt=1,
+        ),
+        Candidate(
+            patched_function="void repaired() {}",
+            start_line=20,
+            end_line=25,
+            attempt=1,
+        ),
+    ]
+    items = [
+        RankingItem(candidate=candidate, signals=GuideSignals(tsc=0.5)) for candidate in candidates
+    ]
+
+    report = rank_candidates(items, RankingConfig(keep_k=2))
+
+    assert len(report.ranked) == 2
+    assert len({item.candidate_id for item in report.ranked}) == 2
+
+
+def test_candidates_below_top_k_are_reported():
+    items = [
+        make_item("candidate-a", 0.2),
+        make_item("candidate-b", 0.9),
+        make_item("candidate-c", 0.5),
+    ]
+
+    report = rank_candidates(items, RankingConfig(keep_k=1))
+
+    assert [item.candidate_id for item in report.ranked] == ["candidate-b"]
+    assert {(item.candidate_id, item.reason) for item in report.skipped} == {
+        ("candidate-a", "below_top_k"),
+        ("candidate-c", "below_top_k"),
+    }
+
+
+def test_duplicate_candidate_ids_are_rejected():
+    items = [
+        make_item("duplicate", 0.2),
+        make_item("duplicate", 0.8),
+    ]
+
+    with pytest.raises(ValueError, match="candidate_id values must be unique"):
+        rank_candidates(items, RankingConfig(keep_k=2))
+
+
+def test_invalid_direct_tsc_falls_back_to_ratio():
+    signals = GuideSignals.model_construct(
+        tsc=1.2,
+        unique_taint_statements=8,
+        total_statements=10,
+    )
+    item = RankingItem(
+        candidate=make_item("candidate-a", 0.1).candidate,
+        signals=signals,
+    )
+
+    report = rank_candidates([item], RankingConfig())
+
+    assert len(report.ranked) == 1
+    assert report.ranked[0].score == 0.8
