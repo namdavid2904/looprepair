@@ -11,6 +11,7 @@ class BatchRow(BaseModel):
     project: str
     vul_id: str
     bug_json: Path
+    repair_input: Path | None = None
     work_dir: Path | None = None
     run_id: str | None = None
     source_hash: str | None = None

@@ -138,7 +138,7 @@ The single-request reservation was $0.019205 within the authorized $0.25 suballo
 
 ## Experiment integration
 
-The merged orchestrator accepts typed guide signals, and DockerLab provides a concrete producer. The CLI recognizes the `docker` lab name, with execution unavailable. Validator construction and production candidate ranking or location prediction remain integration work. [Orchestrator PR #9](https://github.com/namdavid2904/looprepair/pull/9) · [DockerLab PR #8](https://github.com/namdavid2904/looprepair/pull/8)
+The merged orchestrator accepts typed guide signals, and DockerLab provides a concrete producer. The CLI wires `--lab docker` to DockerLab with the validation engine. Production candidate ranking, location prediction, and function extraction remain integration work. [Orchestrator PR #9](https://github.com/namdavid2904/looprepair/pull/9) · [DockerLab PR #8](https://github.com/namdavid2904/looprepair/pull/8)
 
 | Experiment | Ready now | Dependency before genuine execution or interpretation |
 | --- | --- | --- |

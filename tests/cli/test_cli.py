@@ -441,7 +441,7 @@ def test_batch_two_rows_isolated(tmp_path: Path, monkeypatch) -> None:
     batch_root = tmp_path / "works"
     adapters: list[FakeLab] = []
 
-    def build_lab() -> FakeLab:
+    def build_lab(ctx: object) -> FakeLab:
         lab = FakeLab()
         adapters.append(lab)
         return lab
@@ -750,34 +750,6 @@ def test_repair_missing_source_path_leaves_no_directories(tmp_path: Path, repair
     assert not (tmp_path / "runs").exists()
 
 
-@pytest.mark.parametrize("command", ["repair", "batch"])
-def test_docker_lab_is_unavailable_without_creating_run_directories(
-    tmp_path: Path, repair_args, command: str
-) -> None:
-    if command == "repair":
-        args = repair_args
-    else:
-        batch = tmp_path / "batch.jsonl"
-        row = {"project": "example", "vul_id": "arithmetic", "bug_json": str(tmp_path / "bug.json")}
-        batch.write_text(json.dumps(row) + "\n", encoding="utf-8")
-        args = [
-            "batch",
-            "--input",
-            str(batch),
-            "--batch-root",
-            str(tmp_path / "work"),
-            "--runs-dir",
-            str(tmp_path / "runs"),
-        ]
-
-    result = runner.invoke(app, args + ["--lab", "docker"])
-    assert result.exit_code == 2, result.output
-    assert "lab adapter 'docker' is unavailable" in result.stderr
-    assert "validation=synthetic" not in result.output
-    assert not (tmp_path / "work").exists()
-    assert not (tmp_path / "runs").exists()
-
-
 def test_repair_bad_encoding_is_an_input_error(tmp_path: Path, repair_args) -> None:
     (tmp_path / "bug.json").write_bytes(b"\xff")
     result = runner.invoke(app, repair_args + ["--repair", "mock"])
@@ -826,3 +798,197 @@ def test_batch_input_failure_precedes_directory_creation(tmp_path: Path, bad_inp
     assert diagnostic in result.stderr
     assert not (tmp_path / "works").exists()
     assert not (tmp_path / "runs").exists()
+
+
+# --- docker lab wiring (no Docker: the registry entry is swapped for a recording fake)
+
+CONTAINER_BUG = "/data/vulnloc/example/sum-regression/bug.json"
+
+
+def _approved_input(tmp_path: Path) -> Path:
+    path = tmp_path / "approved.json"
+    path.write_text(
+        json.dumps(
+            {
+                "source": "int total(int a, int b) { return a - b; }",
+                "expected_behavior": "Return the sum of the two operands.",
+                "first_line": 1,
+                "source_file": "src/total.c",
+                "patched_function": "int total(int a, int b) { return a + b; }",
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _record_docker_builds(monkeypatch) -> list:  # noqa: ANN001
+    from looprepair.cli import adapters
+    from looprepair.control.fakes import FakeLab
+
+    seen: list = []
+
+    def _factory(ctx):  # noqa: ANN001, ANN202
+        seen.append(ctx)
+        return FakeLab()
+
+    monkeypatch.setitem(adapters.KNOWN_LABS, "docker", _factory)
+    return seen
+
+
+def _docker_repair_args(tmp_path: Path, *extra: str) -> list[str]:
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    return [
+        "repair",
+        "--project",
+        "example",
+        "--vul-id",
+        "sum-regression",
+        "--bug-json",
+        CONTAINER_BUG,
+        "--work-dir",
+        str(work),
+        "--runs-dir",
+        str(tmp_path / "runs"),
+        "--run-id",
+        "run-docker-1",
+        "--no-resume",
+        "--lab",
+        "docker",
+        *extra,
+    ]
+
+
+def test_repair_docker_lab_accepts_container_bug_json(tmp_path: Path, monkeypatch) -> None:
+    seen = _record_docker_builds(monkeypatch)
+    approved = _approved_input(tmp_path)
+    result = runner.invoke(
+        app,
+        _docker_repair_args(
+            tmp_path,
+            "--repair",
+            "mock",
+            "--repair-input",
+            str(approved),
+            "--container",
+            "lr-test",
+        ),
+    )
+    assert result.exit_code == 0, (result.stderr or "") + result.output
+    assert "final_outcome=accept" in result.output
+    assert len(seen) == 1
+    assert seen[0].container == "lr-test"
+    assert seen[0].settings.runs_dir == tmp_path / "runs"
+    assert (tmp_path / "runs" / "example" / "sum-regression" / "run-docker-1").is_dir()
+
+
+def test_repair_docker_lab_mock_without_repair_input_exits_two(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seen = _record_docker_builds(monkeypatch)
+    result = runner.invoke(app, _docker_repair_args(tmp_path, "--repair", "mock"))
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert "--repair-input" in err
+    assert not (tmp_path / "runs").exists()
+    assert seen == []
+
+
+def test_repair_docker_lab_relative_bug_json_exits_two(tmp_path: Path, monkeypatch) -> None:
+    _record_docker_builds(monkeypatch)
+    args = _docker_repair_args(tmp_path)
+    args[args.index(CONTAINER_BUG)] = "relative/bug.json"
+    result = runner.invoke(app, args)
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert "absolute container path" in err
+
+
+def test_repair_fake_lab_still_requires_host_bug_json(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    result = runner.invoke(
+        app,
+        [
+            "repair",
+            "--project",
+            "libtiff",
+            "--vul-id",
+            "CVE-2016-3186",
+            "--bug-json",
+            str(tmp_path / "missing.json"),
+            "--work-dir",
+            str(work),
+        ],
+    )
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert "bug_json not found" in err
+
+
+def test_batch_docker_lab_rows_use_repair_input(tmp_path: Path, monkeypatch) -> None:
+    seen = _record_docker_builds(monkeypatch)
+    approved = _approved_input(tmp_path).as_posix()
+    row = (
+        '{"project":"example","vul_id":"sum-regression",'
+        f'"bug_json":"{CONTAINER_BUG}","repair_input":"{approved}"}}'
+    )
+    batch = tmp_path / "batch.jsonl"
+    batch.write_text(f"{row}\n{row}\n", encoding="utf-8")
+    result = runner.invoke(
+        app,
+        [
+            "batch",
+            "--input",
+            str(batch),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--batch-root",
+            str(tmp_path / "works"),
+            "--no-resume",
+            "--lab",
+            "docker",
+            "--repair",
+            "mock",
+            "--container",
+            "lr-test",
+        ],
+    )
+    assert result.exit_code == 0, (result.stderr or "") + result.output
+    assert "batch summary: ok=2 error=0" in result.output
+    # One fresh lab per row, all bound to the requested container.
+    assert [ctx.container for ctx in seen] == ["lr-test", "lr-test"]
+
+
+def test_batch_docker_lab_missing_repair_input_file_exits_two(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seen = _record_docker_builds(monkeypatch)
+    missing = (tmp_path / "nope.json").as_posix()
+    batch = tmp_path / "batch.jsonl"
+    batch.write_text(
+        '{"project":"example","vul_id":"sum-regression",'
+        f'"bug_json":"{CONTAINER_BUG}","repair_input":"{missing}"}}\n',
+        encoding="utf-8",
+    )
+    result = runner.invoke(
+        app,
+        [
+            "batch",
+            "--input",
+            str(batch),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--batch-root",
+            str(tmp_path / "works"),
+            "--lab",
+            "docker",
+            "--repair",
+            "mock",
+        ],
+    )
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert "repair_input not found" in err
+    assert seen == []
