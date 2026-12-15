@@ -29,7 +29,7 @@ def test_load_batch_rows_round_trip(tmp_path: Path) -> None:
     bug = tmp_path / "bug.json"
     bug.write_text("{}", encoding="utf-8")
     path.write_text(
-        '{"project":"libtiff","vul_id":"CVE-1","bug_json":"%s"}\n' % bug.as_posix(),
+        f'{{"project":"libtiff","vul_id":"CVE-1","bug_json":"{bug.as_posix()}"}}\n',
         encoding="utf-8",
     )
     rows = load_batch_rows(path)

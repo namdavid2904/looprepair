@@ -1,5 +1,5 @@
-from looprepair.control.fakes import FakeLab, FakeRepair
 from looprepair.contracts.models import ValidateOutcome
+from looprepair.control.fakes import FakeLab, FakeRepair
 
 
 def test_control_fakes_are_importable() -> None:

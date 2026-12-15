@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Annotated
 
 import typer
 from pydantic import ValidationError
@@ -107,22 +108,30 @@ def _run_scenario(
 
 @app.command("repair")
 def repair_cmd(
-    project: str = typer.Option(..., "--project"),
-    vul_id: str = typer.Option(..., "--vul-id"),
-    bug_json: Path = typer.Option(..., "--bug-json", exists=True, dir_okay=False),
-    work_dir: Path = typer.Option(..., "--work-dir"),
-    runs_dir: Path | None = typer.Option(None, "--runs-dir"),
-    run_id: str | None = typer.Option(None, "--run-id"),
-    resume: bool | None = typer.Option(None, "--resume/--no-resume"),
-    source_hash: str | None = typer.Option(None, "--source-hash"),
-    source_path: list[Path] = typer.Option([], "--source-path"),
-    lab: str = typer.Option("fake", "--lab"),
-    repair_name: str = typer.Option("fake", "--repair"),
-    model_name: str | None = typer.Option(None, "--model-name"),
-    experiment_id: str | None = typer.Option(None, "--experiment-id"),
-    max_attempts: int | None = typer.Option(None, "--max-attempts"),
+    project: Annotated[str, typer.Option("--project")],
+    vul_id: Annotated[str, typer.Option("--vul-id")],
+    bug_json: Annotated[
+        Path, typer.Option("--bug-json", exists=True, dir_okay=False)
+    ],
+    work_dir: Annotated[Path, typer.Option("--work-dir")],
+    runs_dir: Annotated[Path | None, typer.Option("--runs-dir")] = None,
+    run_id: Annotated[str | None, typer.Option("--run-id")] = None,
+    resume: Annotated[
+        bool | None, typer.Option("--resume/--no-resume")
+    ] = None,
+    source_hash: Annotated[str | None, typer.Option("--source-hash")] = None,
+    source_path: Annotated[
+        list[Path] | None, typer.Option("--source-path")
+    ] = None,
+    lab: Annotated[str, typer.Option("--lab")] = "fake",
+    repair_name: Annotated[str, typer.Option("--repair")] = "fake",
+    model_name: Annotated[str | None, typer.Option("--model-name")] = None,
+    experiment_id: Annotated[str | None, typer.Option("--experiment-id")] = None,
+    max_attempts: Annotated[int | None, typer.Option("--max-attempts")] = None,
 ) -> None:
     """Run one scenario through the control-plane orchestrator."""
+    if source_path is None:
+        source_path = []
     try:
         lab_adapter = resolve_lab(lab)
         repair_adapter = resolve_repair(repair_name)
@@ -155,19 +164,27 @@ def repair_cmd(
 
 @app.command("batch")
 def batch_cmd(
-    input_path: Path = typer.Option(..., "--input", exists=True, dir_okay=False),
-    batch_root: Path = typer.Option(..., "--batch-root"),
-    runs_dir: Path | None = typer.Option(None, "--runs-dir"),
-    resume: bool | None = typer.Option(None, "--resume/--no-resume"),
-    source_hash: str | None = typer.Option(None, "--source-hash"),
-    source_path: list[Path] = typer.Option([], "--source-path"),
-    lab: str = typer.Option("fake", "--lab"),
-    repair_name: str = typer.Option("fake", "--repair"),
-    model_name: str | None = typer.Option(None, "--model-name"),
-    experiment_id: str | None = typer.Option(None, "--experiment-id"),
-    max_attempts: int | None = typer.Option(None, "--max-attempts"),
+    input_path: Annotated[
+        Path, typer.Option("--input", exists=True, dir_okay=False)
+    ],
+    batch_root: Annotated[Path, typer.Option("--batch-root")],
+    runs_dir: Annotated[Path | None, typer.Option("--runs-dir")] = None,
+    resume: Annotated[
+        bool | None, typer.Option("--resume/--no-resume")
+    ] = None,
+    source_hash: Annotated[str | None, typer.Option("--source-hash")] = None,
+    source_path: Annotated[
+        list[Path] | None, typer.Option("--source-path")
+    ] = None,
+    lab: Annotated[str, typer.Option("--lab")] = "fake",
+    repair_name: Annotated[str, typer.Option("--repair")] = "fake",
+    model_name: Annotated[str | None, typer.Option("--model-name")] = None,
+    experiment_id: Annotated[str | None, typer.Option("--experiment-id")] = None,
+    max_attempts: Annotated[int | None, typer.Option("--max-attempts")] = None,
 ) -> None:
     """Run scenarios from a JSONL batch file sequentially."""
+    if source_path is None:
+        source_path = []
     try:
         lab_adapter = resolve_lab(lab)
         repair_adapter = resolve_repair(repair_name)
