@@ -262,7 +262,16 @@ def test_refine_with_trace_ranking_keeps_scored_candidate(scenario, provider):
                 cwe="CWE-119",
                 sink="memcpy",
                 tsc=0.2,
-                metadata={"evidence": {"sink": {"file": "a.c", "line": 1, "function": "f", "text": "memcpy"}}},
+                metadata={
+                    "evidence": {
+                        "sink": {
+                            "file": "a.c",
+                            "line": 1,
+                            "function": "f",
+                            "text": "memcpy",
+                        }
+                    }
+                },
             )
         },
     )
@@ -276,7 +285,11 @@ def test_refine_with_trace_ranking_keeps_scored_candidate(scenario, provider):
         cwe="CWE-119",
         sink="memcpy",
         tsc=0.8,
-        metadata={"evidence": {"sink": {"file": "a.c", "line": 1, "function": "f", "text": "memcpy"}}},
+        metadata={
+            "evidence": {
+                "sink": {"file": "a.c", "line": 1, "function": "f", "text": "memcpy"}
+            }
+        },
     )
     refined = engine.refine(
         scenario,

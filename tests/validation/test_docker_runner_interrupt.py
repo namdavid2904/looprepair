@@ -9,7 +9,9 @@ import pytest
 from looprepair.validation.runner import DockerRunner
 
 
-def test_keyboard_interrupt_kills_host_and_container_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_keyboard_interrupt_kills_host_and_container_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     runner = DockerRunner(container="LoopRepair", docker="docker")
     seen: dict[str, object] = {}
 
