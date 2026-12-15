@@ -134,6 +134,10 @@ class RepairEngine:
             or next_attempt <= prev_candidate.attempt
         ):
             raise RepairError(Failure.INVALID_REFINEMENT)
+        if self.settings.features.location_prediction:
+            raise RepairError(Failure.FEATURE_UNAVAILABLE)
+        if self.settings.features.trace_ranking:
+            self._require_trace_rank_keeps(prev_candidate, guide, analyze)
         return self._make_candidate(
             scenario,
             analyze,
@@ -145,6 +149,37 @@ class RepairEngine:
 
     def _operation_id(self, scenario: Scenario, attempt: int) -> str:
         return _digest(scenario.run_id, scenario.project, scenario.vul_id, str(attempt))
+
+    def _require_trace_rank_keeps(
+        self,
+        candidate: Candidate,
+        guide: GuideSignals,
+        analyze: AnalyzeResult,
+    ) -> None:
+        """Paper ranking must keep this failing candidate before we pay for refine."""
+        from looprepair.contracts.candidate_ids import candidate_id
+        from looprepair.repair.ranking import RankingConfig, RankingItem, rank_candidates
+
+        baseline: GuideSignals | None = None
+        raw = analyze.metadata.get("guide_baseline")
+        if isinstance(raw, GuideSignals):
+            baseline = raw
+        elif isinstance(raw, dict):
+            try:
+                baseline = GuideSignals.model_validate(raw)
+            except ValidationError as exc:
+                raise RepairError(Failure.CONTEXT_UNAVAILABLE) from exc
+        if baseline is None:
+            raise RepairError(Failure.CONTEXT_UNAVAILABLE)
+
+        report = rank_candidates(
+            [RankingItem(candidate=candidate, signals=guide)],
+            RankingConfig.paper(),
+            baseline=baseline,
+        )
+        kept = {item.candidate_id for item in report.ranked}
+        if candidate_id(candidate) not in kept:
+            raise RepairError(Failure.INVALID_REFINEMENT)
 
     def _make_candidate(
         self,
@@ -158,7 +193,7 @@ class RepairEngine:
     ) -> Candidate:
         if type(attempt) is not int or not 1 <= attempt <= self.settings.max_attempts:
             raise RepairError(Failure.ATTEMPT_LIMIT)
-        if self.settings.features.location_prediction or self.settings.features.trace_ranking:
+        if self.settings.features.location_prediction:
             raise RepairError(Failure.FEATURE_UNAVAILABLE)
         # Only the analysis readiness bit crosses this boundary. File paths and raw
         # diagnostics remain with their producers.
@@ -241,7 +276,14 @@ class RepairEngine:
                 "method": _METHOD,
                 "phase": phase,
                 "requested_features": requested_features,
-                "effective_features": {"location_prediction": False, "trace_ranking": None},
+                "effective_features": {
+                    "location_prediction": False,
+                    "trace_ranking": (
+                        True
+                        if self.settings.features.trace_ranking and phase == "refine"
+                        else (None if not self.settings.features.trace_ranking else False)
+                    ),
+                },
                 "usage": completion.usage.model_dump(mode="json"),
                 **({"file": filename} if filename else {}),
             },

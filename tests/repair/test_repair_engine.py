@@ -225,7 +225,7 @@ def test_feature_config_is_supported_or_rejected_before_dispatch(
         provider,
         approved,
     )
-    if location or ranking:
+    if location:
         with pytest.raises(RepairError) as unsupported:
             engine.generate(scenario, analysis)
         assert unsupported.value.category == Failure.FEATURE_UNAVAILABLE
@@ -233,6 +233,15 @@ def test_feature_config_is_supported_or_rejected_before_dispatch(
             engine.refine(scenario, analysis, baseline, validation, GuideSignals(sink="sum"))
         assert unsupported.value.category == Failure.FEATURE_UNAVAILABLE
         assert not provider.calls
+    elif ranking:
+        # Trace ranking is applied at refine; generate is allowed.
+        candidate = engine.generate(scenario, analysis)
+        assert candidate.metadata["requested_features"]["trace_ranking"] is True
+        assert candidate.metadata["effective_features"]["trace_ranking"] is False
+        with pytest.raises(RepairError) as missing_baseline:
+            engine.refine(scenario, analysis, baseline, validation, GuideSignals(tsc=0.5))
+        assert missing_baseline.value.category == Failure.CONTEXT_UNAVAILABLE
+        assert len(provider.calls) == 1
     else:
         candidate = engine.generate(scenario, analysis)
         assert candidate.metadata["requested_features"] == {
@@ -243,6 +252,41 @@ def test_feature_config_is_supported_or_rejected_before_dispatch(
             "location_prediction": False,
             "trace_ranking": None,
         }
+
+
+def test_refine_with_trace_ranking_keeps_scored_candidate(scenario, provider):
+    analysis = AnalyzeResult(
+        ok=True,
+        metadata={
+            "guide_baseline": GuideSignals(
+                cwe="CWE-119",
+                sink="memcpy",
+                tsc=0.2,
+                metadata={"evidence": {"sink": {"file": "a.c", "line": 1, "function": "f", "text": "memcpy"}}},
+            )
+        },
+    )
+    engine = RepairEngine(
+        EngineSettings(features=Features(trace_ranking=True)),
+        provider,
+        approved,
+    )
+    first = engine.generate(scenario, analysis)
+    guide = GuideSignals(
+        cwe="CWE-119",
+        sink="memcpy",
+        tsc=0.8,
+        metadata={"evidence": {"sink": {"file": "a.c", "line": 1, "function": "f", "text": "memcpy"}}},
+    )
+    refined = engine.refine(
+        scenario,
+        analysis,
+        first,
+        ValidateResult(outcome=ValidateOutcome.STILL_CRASHES),
+        guide,
+    )
+    assert refined.metadata["phase"] == "refine"
+    assert refined.metadata["effective_features"]["trace_ranking"] is True
 
 
 def test_missing_context_has_no_provider_side_effect(scenario, provider):
