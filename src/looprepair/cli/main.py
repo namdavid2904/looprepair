@@ -7,6 +7,7 @@ import uuid
 from pathlib import Path
 
 import typer
+from pydantic import ValidationError
 
 from looprepair.cli.adapters import resolve_lab, resolve_repair
 from looprepair.contracts.models import Scenario
@@ -83,7 +84,7 @@ def repair_cmd(
             bug_json=bug_json,
             work_dir=work_dir,
         )
-    except ValueError as exc:
+    except ValidationError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
 

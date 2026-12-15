@@ -71,3 +71,35 @@ def test_repair_unknown_lab_exits_nonzero(tmp_path: Path) -> None:
     )
     assert result.exit_code != 0
     assert "lab adapter" in result.output.lower() or "lab adapter" in (result.stderr or "").lower()
+
+
+def test_repair_invalid_run_id_exits_two(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    bad_run_id = "../escape"
+    result = runner.invoke(
+        app,
+        [
+            "repair",
+            "--project",
+            "libtiff",
+            "--vul-id",
+            "CVE-2016-3186",
+            "--bug-json",
+            str(bug),
+            "--work-dir",
+            str(work),
+            "--run-id",
+            bad_run_id,
+            "--no-resume",
+            "--lab",
+            "fake",
+            "--repair",
+            "fake",
+        ],
+    )
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert bad_run_id in err or "path segment" in err.lower()
