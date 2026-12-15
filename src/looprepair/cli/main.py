@@ -135,6 +135,11 @@ def _report_failed(report: RunReport) -> bool:
     return bool(report.errors) or report.final_outcome == ValidateOutcome.ERROR
 
 
+def _echo_batch_summary(*, total: int, ok: int, errored: int) -> None:
+    unprocessed = total - ok - errored
+    typer.echo(f"batch summary: ok={ok} error={errored} unprocessed={unprocessed}")
+
+
 def _run_scenario(
     lab_adapter: LabAdapter,
     repair_adapter: RepairAdapter,
@@ -467,6 +472,7 @@ def batch_cmd(
         batch_root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         typer.echo(f"cannot create batch-root {batch_root}: {exc}", err=True)
+        _echo_batch_summary(total=len(prepared), ok=0, errored=0)
         raise typer.Exit(code=2) from exc
 
     ok = 0
@@ -490,30 +496,35 @@ def batch_cmd(
             lab_adapter = lab_factory(LabBuildContext(settings=settings, container=container))
         except ConfigError as exc:
             typer.echo(str(exc), err=True)
+            _echo_batch_summary(total=len(prepared), ok=ok, errored=errored + 1)
             raise typer.Exit(code=2) from exc
-        report = _run_scenario(
-            lab_adapter,
-            repair_adapter,
-            settings,
-            project=isolated.project,
-            vul_id=isolated.vul_id,
-            bug_json=isolated.bug_json,
-            work_dir=isolated.work_dir,  # type: ignore[arg-type]
-            run_id=isolated.run_id or deterministic_run_id(
+        try:
+            report = _run_scenario(
+                lab_adapter,
+                repair_adapter,
+                settings,
                 project=isolated.project,
                 vul_id=isolated.vul_id,
-                fingerprint=settings.config_fingerprint(),
-                salt=_run_id_salt(lab, isolated.bug_json),
-            ),
-            resume=resume,
-            source_hash=isolated.source_hash,
-        )
+                bug_json=isolated.bug_json,
+                work_dir=isolated.work_dir,  # type: ignore[arg-type]
+                run_id=isolated.run_id or deterministic_run_id(
+                    project=isolated.project,
+                    vul_id=isolated.vul_id,
+                    fingerprint=settings.config_fingerprint(),
+                    salt=_run_id_salt(lab, isolated.bug_json),
+                ),
+                resume=resume,
+                source_hash=isolated.source_hash,
+            )
+        except typer.Exit:
+            _echo_batch_summary(total=len(prepared), ok=ok, errored=errored + 1)
+            raise
         _echo_report(report, lab=lab)
         if _report_failed(report):
             errored += 1
         else:
             ok += 1
-    typer.echo(f"batch summary: ok={ok} error={errored}")
+    _echo_batch_summary(total=len(prepared), ok=ok, errored=errored)
     if errored:
         raise typer.Exit(code=1)
 

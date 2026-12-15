@@ -7,7 +7,8 @@ from typer.testing import CliRunner
 from looprepair.cli.adapters import KNOWN_LABS
 from looprepair.cli.main import app
 from looprepair.contracts.models import RunReport, ValidateOutcome
-from looprepair.control.artifacts import compute_source_hash
+from looprepair.control.artifacts import ArtifactStore, compute_source_hash
+from looprepair.control.errors import ConfigError
 from looprepair.control.fakes import FakeLab
 
 runner = CliRunner()
@@ -464,6 +465,7 @@ def test_batch_two_rows_isolated(tmp_path: Path, monkeypatch) -> None:
     )
     assert result.exit_code == 0, result.output
     assert [lab.rebuild_calls for lab in adapters] == [1, 1]
+    assert result.stdout.splitlines()[-1] == "batch summary: ok=2 error=0 unprocessed=0"
     vul_runs = tmp_path / "runs" / "libtiff" / vul_id
     run_leaf_dirs = sorted(p.name for p in vul_runs.iterdir() if p.is_dir())
     assert len(run_leaf_dirs) == 2
@@ -766,6 +768,83 @@ def test_repair_report_storage_failure_is_an_infrastructure_error(tmp_path: Path
     assert "infrastructure error" in result.stderr
     assert "final_outcome=accept" not in result.output
     assert (tmp_path / "runs").read_text() == "fixture file"
+
+
+@pytest.mark.parametrize(
+    ("failure", "exit_code", "summary", "diagnostic"),
+    [
+        ("report", 1, "ok=1 error=1 unprocessed=1", "infrastructure error"),
+        ("work-dir", 2, "ok=1 error=1 unprocessed=1", "cannot create work_dir"),
+        ("row-setup", 2, "ok=1 error=1 unprocessed=1", "fixture setup storage failure"),
+        ("batch-root", 2, "ok=0 error=0 unprocessed=3", "cannot create batch-root"),
+    ],
+    ids=["report", "work-dir", "row-setup", "batch-root"],
+)
+def test_batch_storage_failure_summarizes_processed_rows(
+    tmp_path: Path, monkeypatch, failure: str, exit_code: int, summary: str, diagnostic: str
+) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    batch = tmp_path / "batch.jsonl"
+    batch_root = tmp_path / "batch-work"
+    runs = tmp_path / "runs"
+    run_dir = runs / "example" / "arithmetic"
+    work_dirs = {run_id: tmp_path / run_id for run_id in ("first", "second", "third")}
+    rows = [
+        {
+            "project": "example",
+            "vul_id": "arithmetic",
+            "bug_json": str(bug),
+            "run_id": run_id,
+            "work_dir": str(work_dir),
+        }
+        for run_id, work_dir in work_dirs.items()
+    ]
+    batch.write_text("\n".join(map(json.dumps, rows)) + "\n", encoding="utf-8")
+
+    if failure == "report":
+        save_report = ArtifactStore.save_report
+
+        def fail_second(self, project, vul_id, run_id, report):
+            if run_id == "second":
+                raise OSError("fixture report storage failure")
+            return save_report(self, project, vul_id, run_id, report)
+
+        monkeypatch.setattr(ArtifactStore, "save_report", fail_second)
+    elif failure == "work-dir":
+        work_dirs["second"].write_text("blocks directory creation", encoding="utf-8")
+    elif failure == "row-setup":
+
+        def build_lab(_ctx: object) -> FakeLab:
+            if (run_dir / "first" / "report.json").is_file():
+                raise ConfigError("fixture setup storage failure") from OSError("fixture storage")
+            return FakeLab()
+
+        monkeypatch.setitem(KNOWN_LABS, "fake", build_lab)
+    else:
+        batch_root.write_text("blocks directory creation", encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "batch",
+            "--input",
+            str(batch),
+            "--batch-root",
+            str(batch_root),
+            "--runs-dir",
+            str(runs),
+            "--lab",
+            "fake",
+        ],
+    )
+    assert result.exit_code == exit_code, result.output
+    assert diagnostic in result.stderr
+    assert result.stdout.rstrip().endswith(f"batch summary: {summary}")
+    assert (run_dir / "first" / "report.json").is_file() == (failure != "batch-root")
+    assert not (run_dir / "second" / "report.json").exists()
+    assert not (run_dir / "third").exists()
+    assert not work_dirs["third"].exists()
 
 
 @pytest.mark.parametrize("bad_input", ["encoding", "source-path"])
