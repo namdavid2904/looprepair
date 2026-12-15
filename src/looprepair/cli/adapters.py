@@ -1,8 +1,9 @@
 """Named lab/repair adapter registry for the CLI.
 
-This PR registers only ``fake``. Additional names (e.g. ``docker``, ``openai``)
-are added by registering factories here when those adapters land on master —
-the CLI flag surface does not change.
+Registers only ``fake`` for CI-safe smoke. Production names (``docker``,
+``openai`` / ``RepairEngine``) stay unregistered until their factories can be
+built without silent fallback: lab image + approved-input map + budget ledger
+for repair. Unknown names raise ``ConfigError``; the flag surface stays stable.
 """
 
 from __future__ import annotations

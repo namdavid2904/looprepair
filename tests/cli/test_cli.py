@@ -5,6 +5,7 @@ from typer.testing import CliRunner
 
 from looprepair.cli.main import app
 from looprepair.contracts.models import RunReport, ValidateOutcome
+from looprepair.control.artifacts import compute_source_hash
 
 runner = CliRunner()
 
@@ -107,6 +108,106 @@ def test_no_resume_reanalyzes_even_if_cache_present(tmp_path: Path) -> None:
     assert report_path.is_file()
     payload = json.loads(report_path.read_text(encoding="utf-8"))
     assert payload.get("resumed") is False
+
+
+def test_resume_flag_reaches_orchestrator(tmp_path: Path, monkeypatch) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    seen: dict[str, object] = {}
+
+    def _capture(self, scenario, *, source_hash=None, resume=None):  # noqa: ANN001
+        seen["resume"] = resume
+        seen["source_hash"] = source_hash
+        return RunReport(
+            project=scenario.project,
+            vul_id=scenario.vul_id,
+            run_id=scenario.run_id,
+            attempts=1,
+            final_outcome=ValidateOutcome.ACCEPT,
+            plausible=True,
+            llm_calls=1,
+        )
+
+    monkeypatch.setattr("looprepair.cli.main.Orchestrator.run", _capture)
+    base = [
+        "repair",
+        "--project",
+        "libtiff",
+        "--vul-id",
+        "CVE-2016-3186",
+        "--bug-json",
+        str(bug),
+        "--work-dir",
+        str(work),
+        "--runs-dir",
+        str(tmp_path / "runs"),
+        "--run-id",
+        "run-resume",
+        "--lab",
+        "fake",
+        "--repair",
+        "fake",
+    ]
+    assert runner.invoke(app, base + ["--resume"]).exit_code == 0
+    assert seen["resume"] is True
+    assert runner.invoke(app, base + ["--no-resume"]).exit_code == 0
+    assert seen["resume"] is False
+
+
+def test_source_path_computes_hash_for_orchestrator(
+    tmp_path: Path, monkeypatch
+) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    src = tmp_path / "prog.c"
+    src.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    seen: dict[str, object] = {}
+
+    def _capture(self, scenario, *, source_hash=None, resume=None):  # noqa: ANN001
+        seen["source_hash"] = source_hash
+        return RunReport(
+            project=scenario.project,
+            vul_id=scenario.vul_id,
+            run_id=scenario.run_id,
+            attempts=1,
+            final_outcome=ValidateOutcome.ACCEPT,
+            plausible=True,
+            llm_calls=1,
+        )
+
+    monkeypatch.setattr("looprepair.cli.main.Orchestrator.run", _capture)
+    expected = compute_source_hash([src])
+    result = runner.invoke(
+        app,
+        [
+            "repair",
+            "--project",
+            "libtiff",
+            "--vul-id",
+            "CVE-2016-3186",
+            "--bug-json",
+            str(bug),
+            "--work-dir",
+            str(work),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--run-id",
+            "run-hash",
+            "--source-path",
+            str(src),
+            "--no-resume",
+            "--lab",
+            "fake",
+            "--repair",
+            "fake",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["source_hash"] == expected
 
 
 def test_repair_unknown_lab_exits_two(tmp_path: Path) -> None:

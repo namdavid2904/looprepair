@@ -305,7 +305,7 @@ class Orchestrator:
         def _gen() -> Candidate:
             self._record_llm_call(scenario, attempt, "generate", report)
             try:
-                cand = self.repair.generate(scenario, analyze)
+                cand = self.repair.generate(scenario, analyze, attempt=attempt)
             except Exception:
                 self._finish_llm_call(scenario, attempt, ok=False)
                 raise
@@ -339,7 +339,14 @@ class Orchestrator:
         def _ref() -> Candidate:
             self._record_llm_call(scenario, attempt, "refine", report)
             try:
-                cand = self.repair.refine(scenario, analyze, prev_candidate, prev_validate, guide)
+                cand = self.repair.refine(
+                    scenario,
+                    analyze,
+                    prev_candidate,
+                    prev_validate,
+                    guide,
+                    attempt=attempt,
+                )
             except Exception:
                 self._finish_llm_call(scenario, attempt, ok=False)
                 raise
