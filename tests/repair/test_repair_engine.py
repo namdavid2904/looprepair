@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass, field
 from inspect import Parameter, signature
 from pathlib import Path
+from unittest.mock import create_autospec
 
 import pytest
 from pydantic import ValidationError
@@ -16,6 +17,10 @@ from looprepair.contracts.models import (
     ValidateOutcome,
     ValidateResult,
 )
+from looprepair.control.artifacts import ArtifactStore
+from looprepair.control.config import Settings
+from looprepair.control.orchestrator import Orchestrator
+from looprepair.lab.base import LabAdapter
 from looprepair.repair import (
     EngineSettings,
     Failure,
@@ -108,7 +113,8 @@ def test_repair_protocol_and_candidate_serialization(scenario, provider):
 
 
 @pytest.mark.parametrize(
-    "guide", [(), (GuideSignals(sink="private guide marker", taint_summary="private summary"),)]
+    "guide",
+    [GuideSignals(), GuideSignals(sink="private guide marker", taint_summary="private summary")],
 )
 def test_refine_uses_only_normalized_validation_feedback(scenario, provider, guide):
     engine = RepairEngine(EngineSettings(), provider, approved)
@@ -122,7 +128,7 @@ def test_refine_uses_only_normalized_validation_feedback(scenario, provider, gui
             message="private diagnostic marker",
             metadata={"artifact": "private artifact marker"},
         ),
-        *guide,
+        guide,
     )
     content = json.loads(provider.calls[-1].content)
     assert content["previous_candidate"] == _PATCH
@@ -145,7 +151,9 @@ def test_reject_refinement_after_terminal_validation(scenario, provider, outcome
     engine = RepairEngine(EngineSettings(), provider, approved)
     first = engine.generate(scenario, AnalyzeResult(ok=True))
     with pytest.raises(RepairError) as error:
-        engine.refine(scenario, AnalyzeResult(ok=True), first, ValidateResult(outcome=outcome))
+        engine.refine(
+            scenario, AnalyzeResult(ok=True), first, ValidateResult(outcome=outcome), GuideSignals()
+        )
     assert error.value.category == Failure.INVALID_REFINEMENT
     assert len(provider.calls) == 1
 
@@ -155,7 +163,7 @@ def test_attempt_limit_and_candidate_lineage(scenario, provider):
     first = engine.generate(scenario, AnalyzeResult(ok=True))
     failed = ValidateResult(outcome=ValidateOutcome.STILL_CRASHES)
     with pytest.raises(RepairError) as capped:
-        engine.refine(scenario, AnalyzeResult(ok=True), first, failed)
+        engine.refine(scenario, AnalyzeResult(ok=True), first, failed, GuideSignals())
     assert capped.value.category == Failure.ATTEMPT_LIMIT
     other = RepairEngine(EngineSettings(), provider, approved)
     with pytest.raises(RepairError) as mismatch:
@@ -164,11 +172,12 @@ def test_attempt_limit_and_candidate_lineage(scenario, provider):
             AnalyzeResult(ok=True),
             first,
             failed,
+            GuideSignals(),
         )
     assert mismatch.value.category == Failure.INVALID_REFINEMENT
     tampered = first.model_copy(update={"patched_function": _SOURCE})
     with pytest.raises(RepairError) as edited:
-        engine.refine(scenario, AnalyzeResult(ok=True), tampered, failed)
+        engine.refine(scenario, AnalyzeResult(ok=True), tampered, failed, GuideSignals())
     assert edited.value.category == Failure.INVALID_REFINEMENT
     assert len(provider.calls) == 1
 
@@ -193,6 +202,7 @@ def test_refinement_rejects_changed_approved_context(scenario, provider):
             AnalyzeResult(ok=True),
             first,
             ValidateResult(outcome=ValidateOutcome.STILL_CRASHES),
+            GuideSignals(),
         )
     assert error.value.category == Failure.INVALID_REFINEMENT
     assert len(provider.calls) == 1
@@ -305,7 +315,11 @@ def test_candidate_preserves_multiline_function_whitespace(scenario, filename, p
     assert restored.patched_function == patch
     assert (
         engine.refine(
-            scenario, analysis, restored, ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL)
+            scenario,
+            analysis,
+            restored,
+            ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL),
+            GuideSignals(),
         ).patched_function
         == patch
     )
@@ -388,6 +402,7 @@ def test_refine_rejects_inconsistent_candidate_range(scenario, provider):
             AnalyzeResult(ok=True),
             edited,
             ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL),
+            GuideSignals(),
         )
     assert error.value.category == Failure.INVALID_REFINEMENT
     assert len(provider.calls) == 1
@@ -438,6 +453,33 @@ def test_repair_adapter_exposes_the_concrete_guide_contract():
     public = signature(RepairAdapter.refine).parameters["guide"]
     concrete = signature(RepairEngine.refine).parameters["guide"]
     assert public.kind == Parameter.POSITIONAL_OR_KEYWORD
-    assert public.default is None
-    assert public.annotation == "GuideSignals | None"
+    assert public.default is Parameter.empty
+    assert public.annotation == "GuideSignals"
     assert public == concrete
+
+
+def test_orchestrator_refines_checkpoint_with_required_guide(tmp_path, scenario, provider):
+    lab = create_autospec(LabAdapter, instance=True)
+    lab.analyze.return_value = AnalyzeResult(ok=True)
+    lab.validate.side_effect = [
+        ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL),
+        ValidateResult(outcome=ValidateOutcome.ACCEPT),
+    ]
+    lab.analyze_for_guide.side_effect = [RuntimeError("fixture guide unavailable"), GuideSignals()]
+    engine = RepairEngine(EngineSettings(max_attempts=2), provider, approved)
+    settings = Settings(runs_dir=tmp_path / "runs", max_attempts=2)
+    store = ArtifactStore(settings.runs_dir)
+    orchestrator = Orchestrator(lab, engine, store, settings)
+
+    first = orchestrator.run(scenario, source_hash="fixture", resume=False)
+    assert first.final_outcome == ValidateOutcome.ERROR and first.llm_calls == 1
+    assert len(provider.calls) == 1
+
+    resumed = orchestrator.run(scenario, source_hash="fixture", resume=True)
+    assert resumed.resumed and resumed.final_outcome == ValidateOutcome.ACCEPT
+    assert (resumed.attempts, resumed.llm_calls) == (2, 2)
+    assert len(provider.calls) == 2
+    refined = store.load_candidate(scenario.project, scenario.vul_id, scenario.run_id, 2)
+    assert refined.metadata["phase"] == "refine"
+    assert refined.metadata["operation_id"] == provider.calls[-1].operation_id
+    assert refined.metadata["effective_features"]["trace_ranking"] is None

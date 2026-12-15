@@ -116,7 +116,7 @@ class RepairEngine:
         analyze: AnalyzeResult,
         prev_candidate: Candidate,
         prev_validate: ValidateResult,
-        guide: GuideSignals | None = None,
+        guide: GuideSignals,
         *,
         attempt: int | None = None,
     ) -> Candidate:

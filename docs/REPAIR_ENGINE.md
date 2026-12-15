@@ -56,7 +56,7 @@ Four compatibility tests require the independent experiment package. A fifth als
 ```bash
 integration_dir="$(mktemp -d /tmp/looprepair-combined.XXXXXX)"
 git worktree add --detach "$integration_dir" feat/repair-engine
-git diff --binary 4458f938934a0fdafbd4df3a64b02c1c99165f24..eae9f0d0626d984f6b7410c8bc5fc17a92848c79 \
+git diff --binary origin/master...feat/experiment-suite \
   | git -C "$integration_dir" apply
 (
   cd "$integration_dir"
@@ -108,9 +108,9 @@ assert candidate.metadata["usage"]["requests"] == 0
 
 Candidate parsing preserves the supplied function’s whitespace, including leading indentation and trailing newlines. Blank text, Markdown fences, and embedded NUL characters are rejected.
 
-The shared `RepairAdapter` exposes keyword-only `attempt` on both methods. A positional `generate(scenario, analyze)` starts at attempt 1, and a positional `refine(scenario, analyze, candidate, validation)` defaults to the candidate’s attempt plus one. For candidate rounds and recovery, Nam passes the checkpointed attempt explicitly. When refining a selected earlier candidate, the explicit attempt must be greater than that candidate’s attempt. The control plane owns the monotonically increasing candidate attempt, round membership, checkpointing, and stopping conditions. Provider retries stay within the same operation. A new candidate attempt uses a new operation ID.
+The shared `RepairAdapter` exposes keyword-only `attempt` on both methods. `generate(scenario, analyze)` starts at attempt 1, and `refine(scenario, analyze, candidate, validation, guide)` defaults to the candidate’s attempt plus one. Callers scheduling candidate rounds or recovery can pass the checkpointed attempt explicitly. When refining a selected earlier candidate, the explicit attempt must be greater than that candidate’s attempt. The control plane owns the monotonically increasing candidate attempt, round membership, checkpointing, and stopping conditions. Provider retries stay within the same operation. A new candidate attempt uses a new operation ID.
 
-The control plane may pass its typed handoff as `refine(scenario, analyze, candidate, validation, guide, attempt=attempt)`, where `guide` is a `GuideSignals` value from the lab. The current prompt uses normalized validation feedback. Enabling `trace_ranking` or `location_prediction` raises `FEATURE_UNAVAILABLE` before provider dispatch. When both options are off, this adapter attests that it ran no location prediction and leaves trace-ranking attestation to the producer.
+Refinement requires a `GuideSignals` argument, as in the PR #9 orchestrator. Offline callers can pass `GuideSignals()` when there is no ranking evidence. The current prompt uses normalized validation feedback. Enabling `trace_ranking` or `location_prediction` raises `FEATURE_UNAVAILABLE` before provider dispatch. When both options are off, this adapter attests that it ran no location prediction and leaves trace-ranking attestation to the producer.
 
 For a settled paid reply that cannot be parsed, persist the failure category, attempt, operation ID, and usage from `RepairError` before advancing. Restart at the checkpointed next attempt if policy permits. Repeating a settled attempt is denied by the ledger. An ambiguous request stops progress until reconciliation. If the worker exits after the ledger settles and before the failure or candidate checkpoint is durable, reconcile with the ledger and the control-plane checkpoint before assigning another attempt. The engine has no unattended retry for malformed candidates.
 
@@ -148,7 +148,7 @@ The single-request reservation was $0.019205 within the authorized $0.25 suballo
 
 ## Experiment integration
 
-Master at `4f15064` provides PR #6’s v2 contracts and checkpoint store. The concrete runner is pending. Lab PR #2 at `e2b32e4` provides scripts and historical results. Ranking PR #7 at `3d20a89` provides a standalone function on `GuideSignals`; the concrete lab producer and runtime wiring are pending. Validation PR #4 at `2934635` supplies the run-scoped validation and artifact interfaces. PR #3 at `e565915` supplies v2 evidence import and campaign reporting. [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4) · [Experiment PR #3](https://github.com/namdavid2904/looprepair/pull/3)
+Master at `d7c356c` includes the v2 contracts, checkpoint store, PR #9 orchestrator, and lab scripts and historical results from PR #2. Production ranking still needs a concrete lab producer and runtime wiring. PR #4 supplies the run-scoped validation and artifact interfaces. PR #3 supplies v2 evidence import and campaign reporting. [Orchestrator PR #9](https://github.com/namdavid2904/looprepair/pull/9) · [Validation PR #4](https://github.com/namdavid2904/looprepair/pull/4) · [Experiment PR #3](https://github.com/namdavid2904/looprepair/pull/3)
 
 | Experiment | Ready now | Dependency before genuine execution or interpretation |
 | --- | --- | --- |

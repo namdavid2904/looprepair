@@ -51,9 +51,11 @@ class FakeRepair:
         self.refine_calls = 0
         self.last_guide: GuideSignals | None = None
 
-    def generate(self, scenario: Scenario, analyze: AnalyzeResult) -> Candidate:
+    def generate(
+        self, scenario: Scenario, analyze: AnalyzeResult, *, attempt: int = 1
+    ) -> Candidate:
         self.generate_calls += 1
-        return Candidate(patched_function="patch-1", attempt=1)
+        return Candidate(patched_function=f"patch-{attempt}", attempt=attempt)
 
     def refine(
         self,
@@ -62,8 +64,10 @@ class FakeRepair:
         prev_candidate: Candidate,
         prev_validate: ValidateResult,
         guide: GuideSignals,
+        *,
+        attempt: int | None = None,
     ) -> Candidate:
         self.refine_calls += 1
         self.last_guide = guide
-        nxt = prev_candidate.attempt + 1
+        nxt = prev_candidate.attempt + 1 if attempt is None else attempt
         return Candidate(patched_function=f"patch-{nxt}", attempt=nxt)
