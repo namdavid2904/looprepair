@@ -6,11 +6,10 @@ from pathlib import Path
 
 from fakes import FakeLab, FakeRepair
 
-from looprepair.contracts.models import ValidateOutcome
+from looprepair.contracts.models import AnalyzeResult, Scenario, ValidateOutcome
 from looprepair.control.artifacts import ArtifactStore, analysis_cache_key
 from looprepair.control.config import Settings
 from looprepair.control.orchestrator import Orchestrator
-from looprepair.contracts.models import AnalyzeResult, Scenario
 
 
 def _scenario(tmp_path: Path) -> Scenario:
