@@ -32,3 +32,7 @@ Full detail: [docs/TEAM.md](docs/TEAM.md) · layout: [docs/STRUCTURE.md](docs/ST
 
 - Docker image `fino2020/looprepair:v1.0` (VulnLoc+, crepair, KLEE)
 - Read-only upstream: https://github.com/Fino2020/LoopRepair
+
+## Repair adapter
+
+See [the repair engine guide](docs/REPAIR_ENGINE.md) for the mock provider, OpenAI accounting, and orchestrator handoff.

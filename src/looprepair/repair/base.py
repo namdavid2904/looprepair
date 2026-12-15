@@ -16,8 +16,10 @@ from looprepair.contracts.models import (
 class RepairAdapter(Protocol):
     """LLM generate / refine operations behind a stable interface."""
 
-    def generate(self, scenario: Scenario, analyze: AnalyzeResult) -> Candidate:
-        """Produce the first patch candidate for this scenario."""
+    def generate(
+        self, scenario: Scenario, analyze: AnalyzeResult, *, attempt: int = 1
+    ) -> Candidate:
+        """Produce a patch candidate at the scheduled attempt, starting at one."""
 
     def refine(
         self,
@@ -26,5 +28,7 @@ class RepairAdapter(Protocol):
         prev_candidate: Candidate,
         prev_validate: ValidateResult,
         guide: GuideSignals,
+        *,
+        attempt: int | None = None,
     ) -> Candidate:
-        """Produce a refined candidate after a non-accept validation."""
+        """Refine at a later scheduled attempt, defaulting to the prior attempt plus one."""

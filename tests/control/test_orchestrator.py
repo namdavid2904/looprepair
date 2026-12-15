@@ -9,6 +9,7 @@ from fakes import FakeLab, FakeRepair
 from looprepair.contracts.models import (
     AnalyzeResult,
     Candidate,
+    GuideSignals,
     RunReport,
     Scenario,
     ValidateOutcome,
@@ -43,9 +44,7 @@ def _orch(
 
 def _seed_analyze(store: ArtifactStore, settings: Settings, source_hash: str = "src1") -> None:
     store.save_analyze("libtiff", "CVE-2016-3186", "run-1", AnalyzeResult(ok=True))
-    key = analysis_cache_key(
-        "libtiff", "CVE-2016-3186", source_hash, settings.config_fingerprint()
-    )
+    key = analysis_cache_key("libtiff", "CVE-2016-3186", source_hash, settings.config_fingerprint())
     store.save_cache_key("libtiff", "CVE-2016-3186", "run-1", key)
 
 
@@ -341,16 +340,18 @@ def test_failed_refine_counts_llm_call(tmp_path: Path) -> None:
             analyze: AnalyzeResult,
             prev_candidate: Candidate,
             prev_validate: ValidateResult,
-            guide: object,
+            guide: GuideSignals,
+            *,
+            attempt: int | None = None,
         ) -> Candidate:
             self.refine_calls += 1
             raise RuntimeError("provider 500")
 
     lab = FakeLab([ValidateOutcome.STILL_CRASHES, ValidateOutcome.ACCEPT])
     settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model")
-    report = Orchestrator(
-        lab, BoomRepair(), ArtifactStore(settings.runs_dir), settings
-    ).run(_scenario(tmp_path), source_hash="src1")
+    report = Orchestrator(lab, BoomRepair(), ArtifactStore(settings.runs_dir), settings).run(
+        _scenario(tmp_path), source_hash="src1"
+    )
     assert report.llm_calls == 2  # generate + failed refine
     assert report.final_outcome == ValidateOutcome.ERROR
     assert report.plausible is False
@@ -358,14 +359,16 @@ def test_failed_refine_counts_llm_call(tmp_path: Path) -> None:
 
 def test_failed_generate_counts_llm_call(tmp_path: Path) -> None:
     class BoomRepair(FakeRepair):
-        def generate(self, scenario: Scenario, analyze: AnalyzeResult) -> Candidate:
+        def generate(
+            self, scenario: Scenario, analyze: AnalyzeResult, *, attempt: int = 1
+        ) -> Candidate:
             self.generate_calls += 1
             raise RuntimeError("provider 500")
 
     settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model")
-    report = Orchestrator(
-        FakeLab(), BoomRepair(), ArtifactStore(settings.runs_dir), settings
-    ).run(_scenario(tmp_path), source_hash="src1")
+    report = Orchestrator(FakeLab(), BoomRepair(), ArtifactStore(settings.runs_dir), settings).run(
+        _scenario(tmp_path), source_hash="src1"
+    )
     assert report.llm_calls == 1
     assert report.final_outcome == ValidateOutcome.ERROR
 
@@ -450,9 +453,7 @@ def test_report_identity_fields_set(tmp_path: Path) -> None:
     assert report.experiment_id == "exp-a"
     assert report.timings
     assert isinstance(report.errors, list)
-    loaded = ArtifactStore(settings.runs_dir).load_report(
-        "libtiff", "CVE-2016-3186", "run-1"
-    )
+    loaded = ArtifactStore(settings.runs_dir).load_report("libtiff", "CVE-2016-3186", "run-1")
     assert loaded.config_fingerprint == report.config_fingerprint
 
 
@@ -486,7 +487,9 @@ def test_happy_path_writes_llm_ledger(tmp_path: Path) -> None:
 
 def test_failed_generate_marks_ledger_failed(tmp_path: Path) -> None:
     class BoomRepair(FakeRepair):
-        def generate(self, scenario: Scenario, analyze: AnalyzeResult) -> Candidate:
+        def generate(
+            self, scenario: Scenario, analyze: AnalyzeResult, *, attempt: int = 1
+        ) -> Candidate:
             self.generate_calls += 1
             raise RuntimeError("provider 500")
 
