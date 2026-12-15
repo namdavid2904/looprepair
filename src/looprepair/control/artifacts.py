@@ -32,6 +32,16 @@ class LlmAttemptRecord(BaseModel):
     status: LlmAttemptStatus
 
 
+class LocationPredictRecord(BaseModel):
+    """Per-attempt patch-hunk location prediction checkpoint (LLM #1)."""
+
+    attempt: int = Field(ge=1)
+    sequence: str = Field(min_length=1)
+    context_id: str = Field(min_length=1)
+    requested_features: dict[str, bool]
+    vulnerable_hunks: list[dict] = Field(default_factory=list)
+    usage: dict = Field(default_factory=dict)
+
 
 def analysis_cache_key(project: str, vul_id: str, source_hash: str, config_fingerprint: str) -> str:
     project = assert_artifact_id(project, field_name="project")
@@ -201,6 +211,42 @@ class ArtifactStore:
             return
         for path in root.glob("llm_attempt_*.json"):
             suffix = path.name.removeprefix("llm_attempt_").removesuffix(".json")
+            try:
+                int(suffix)
+            except ValueError:
+                continue
+            path.unlink()
+
+    def _location_predict_path(
+        self, project: str, vul_id: str, run_id: str, attempt: int
+    ) -> Path:
+        return self.run_dir(project, vul_id, run_id) / f"location_predict_attempt_{attempt}.json"
+
+    def save_location_predict(
+        self, project: str, vul_id: str, run_id: str, record: LocationPredictRecord
+    ) -> Path:
+        path = self._location_predict_path(project, vul_id, run_id, record.attempt)
+        self._atomic_write_text(path, record.model_dump_json())
+        return path
+
+    def load_location_predict(
+        self, project: str, vul_id: str, run_id: str, attempt: int
+    ) -> LocationPredictRecord:
+        return self._read_model(
+            self._location_predict_path(project, vul_id, run_id, attempt),
+            LocationPredictRecord,
+        )
+
+    def has_location_predict(self, project: str, vul_id: str, run_id: str, attempt: int) -> bool:
+        return self._location_predict_path(project, vul_id, run_id, attempt).is_file()
+
+    def clear_location_predicts(self, project: str, vul_id: str, run_id: str) -> None:
+        """Remove predict checkpoints for a deliberate fresh run (resume=False)."""
+        root = self.run_dir(project, vul_id, run_id)
+        if not root.is_dir():
+            return
+        for path in root.glob("location_predict_attempt_*.json"):
+            suffix = path.name.removeprefix("location_predict_attempt_").removesuffix(".json")
             try:
                 int(suffix)
             except ValueError:

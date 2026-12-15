@@ -72,6 +72,9 @@ class Orchestrator:
                 prior_wall = self._seed_measurements(scenario, report)
             else:
                 self.store.clear_llm_attempts(scenario.project, scenario.vul_id, scenario.run_id)
+                self.store.clear_location_predicts(
+                    scenario.project, scenario.vul_id, scenario.run_id
+                )
         except ArtifactError as exc:
             # Keep prior report.json / corrupt bytes on disk so the next resume
             # still fails loud instead of healing by overwrite.
