@@ -1,0 +1,27 @@
+schema_version = 1
+case_manifest = "vulnloc-plus-table2.csv"
+upstream_revision = "d71a9387e2e793b9764c007edd17bdebfb8c3c81"
+validation_policy = "compile-and-all-original-povs"
+# Immutable values are required in evidence-import mode.
+image = "fino2020/looprepair:v1.0"
+benchmark_revision = "vulnloc-plus-table2"
+execution_platform = "linux/amd64"
+cpus = 4
+memory_mib = 16384
+max_iterations = 3
+candidates_per_iteration = 5
+case_timeout_seconds = 3600
+
+[model]
+provider = "openai"
+model = "gpt-4o-mini-2024-07-18"
+temperature = 1.0
+top_p = 1.0
+max_output_tokens = 2048
+request_timeout_seconds = 60
+max_retries = 1
+
+[cohorts]
+smoke = ["libtiff/CVE-2016-3186", "libtiff/CVE-2017-7595", "libtiff/CVE-2016-5314"]
+plausible_size = 15
+seed = 520
