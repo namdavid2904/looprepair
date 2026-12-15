@@ -11,8 +11,8 @@ import typer
 from pydantic import ValidationError
 
 from looprepair.cli.adapters import resolve_lab, resolve_repair
-from looprepair.cli.batch import assign_row_isolation, load_batch_rows
-from looprepair.contracts.models import RunReport, Scenario
+from looprepair.cli.batch import BatchRow, assign_row_isolation, load_batch_rows
+from looprepair.contracts.models import RunReport, Scenario, ValidateOutcome
 from looprepair.control.artifacts import ArtifactStore, compute_source_hash
 from looprepair.control.config import Settings
 from looprepair.control.errors import ConfigError
@@ -56,13 +56,22 @@ def _build_settings(
         settings_kwargs["experiment_id"] = experiment_id
     if max_attempts is not None:
         settings_kwargs["max_attempts"] = max_attempts
-    return Settings(**settings_kwargs)
+    try:
+        return Settings(**settings_kwargs)
+    except ValidationError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
 
 
 def _echo_report(report: RunReport) -> None:
+    llm = (
+        str(report.llm_calls)
+        if "llm_calls" in report.model_fields_set
+        else "unmeasured"
+    )
     typer.echo(
         f"run_id={report.run_id} final_outcome={report.final_outcome} "
-        f"plausible={report.plausible} llm_calls={report.llm_calls}"
+        f"plausible={report.plausible} llm_calls={llm}"
     )
 
 
@@ -104,6 +113,41 @@ def _run_scenario(
         source_hash=_resolve_source_hash(source_hash, source_paths),
         resume=resume,
     )
+
+
+def _prepare_batch_rows(rows: list[BatchRow], batch_root: Path) -> list[BatchRow]:
+    """Isolate and validate every row before any orchestrator run."""
+    prepared: list[BatchRow] = []
+    seen_run_ids: set[str] = set()
+    seen_work_dirs: set[Path] = set()
+    for index, row in enumerate(rows):
+        isolated = assign_row_isolation(row, batch_root, index)
+        if isolated.run_id is None or isolated.work_dir is None:
+            typer.echo(
+                "batch row missing run_id or work_dir after isolation",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        if not isolated.bug_json.is_file():
+            typer.echo(f"bug_json not found: {isolated.bug_json}", err=True)
+            raise typer.Exit(code=2)
+        work_key = isolated.work_dir.resolve()
+        if isolated.run_id in seen_run_ids:
+            typer.echo(
+                f"duplicate run_id in batch: {isolated.run_id}",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        if work_key in seen_work_dirs:
+            typer.echo(
+                f"duplicate work_dir in batch: {isolated.work_dir}",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        seen_run_ids.add(isolated.run_id)
+        seen_work_dirs.add(work_key)
+        prepared.append(isolated)
+    return prepared
 
 
 @app.command("repair")
@@ -186,8 +230,8 @@ def batch_cmd(
     if source_path is None:
         source_path = []
     try:
-        lab_adapter = resolve_lab(lab)
-        repair_adapter = resolve_repair(repair_name)
+        resolve_lab(lab)
+        resolve_repair(repair_name)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
@@ -206,45 +250,21 @@ def batch_cmd(
     )
 
     batch_root.mkdir(parents=True, exist_ok=True)
-    seen_run_ids: set[str] = set()
-    seen_work_dirs: set[Path] = set()
+    prepared = _prepare_batch_rows(rows, batch_root)
 
-    for index, row in enumerate(rows):
-        isolated = assign_row_isolation(row, batch_root, index)
-        if isolated.run_id is None or isolated.work_dir is None:
-            typer.echo(
-                "batch row missing run_id or work_dir after isolation",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        work_key = isolated.work_dir.resolve()
-        if isolated.run_id in seen_run_ids:
-            typer.echo(
-                f"duplicate run_id in batch: {isolated.run_id}",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if work_key in seen_work_dirs:
-            typer.echo(
-                f"duplicate work_dir in batch: {isolated.work_dir}",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        seen_run_ids.add(isolated.run_id)
-        seen_work_dirs.add(work_key)
-
+    for isolated in prepared:
         row_hash = isolated.source_hash if isolated.source_hash else source_hash
         row_paths = isolated.source_paths if isolated.source_paths else source_path
-
+        # Fresh adapters per row so mutable fake/stateful backends cannot leak.
         report = _run_scenario(
-            lab_adapter,
-            repair_adapter,
+            resolve_lab(lab),
+            resolve_repair(repair_name),
             settings,
             project=isolated.project,
             vul_id=isolated.vul_id,
             bug_json=isolated.bug_json,
             work_dir=isolated.work_dir,
-            run_id=isolated.run_id,
+            run_id=isolated.run_id or _mint_run_id(),
             resume=resume,
             source_hash=row_hash,
             source_paths=row_paths,
@@ -281,8 +301,12 @@ def smoke_status() -> None:
             settings,
         )
         report = orch.run(scenario, source_hash="smoke", resume=False)
-        if report.final_outcome is None and report.errors:
-            typer.echo(f"smoke-status failed: {report.errors}", err=True)
+        if report.errors or report.final_outcome != ValidateOutcome.ACCEPT:
+            typer.echo(
+                f"smoke-status failed: outcome={report.final_outcome} "
+                f"errors={report.errors}",
+                err=True,
+            )
             raise typer.Exit(code=1)
         typer.echo("ok")
 

@@ -1,4 +1,4 @@
-"""Deterministic lab/repair fakes for orchestrator tests (no Docker / LLM)."""
+"""Deterministic lab/repair stand-ins for CLI smoke and offline tests (no Docker / LLM)."""
 
 from __future__ import annotations
 

@@ -1,8 +1,10 @@
+import json
 from pathlib import Path
 
 from typer.testing import CliRunner
 
 from looprepair.cli.main import app
+from looprepair.contracts.models import RunReport, ValidateOutcome
 
 runner = CliRunner()
 
@@ -11,6 +13,28 @@ def test_smoke_status_exits_zero() -> None:
     result = runner.invoke(app, ["smoke-status"])
     assert result.exit_code == 0, result.output
     assert "ok" in result.output.lower()
+
+
+def test_smoke_status_fails_on_error_outcome(monkeypatch) -> None:
+    def _bad_run(self, scenario, *, source_hash=None, resume=None):  # noqa: ANN001
+        return RunReport(
+            project=scenario.project,
+            vul_id=scenario.vul_id,
+            run_id=scenario.run_id,
+            attempts=0,
+            final_outcome=ValidateOutcome.ERROR,
+            errors=["forced failure"],
+            llm_calls=0,
+        )
+
+    monkeypatch.setattr(
+        "looprepair.cli.main.Orchestrator.run",
+        _bad_run,
+    )
+    result = runner.invoke(app, ["smoke-status"])
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 1, err
+    assert "smoke-status failed" in err.lower()
 
 
 def test_repair_runs_with_fakes(tmp_path: Path) -> None:
@@ -45,6 +69,7 @@ def test_repair_runs_with_fakes(tmp_path: Path) -> None:
     )
     assert result.exit_code == 0, result.output
     assert "run-1" in result.output
+    assert "llm_calls=1" in result.output
     assert (tmp_path / "runs" / "libtiff" / "CVE-2016-3186" / "run-1" / "report.json").is_file()
 
 
@@ -78,11 +103,13 @@ def test_no_resume_reanalyzes_even_if_cache_present(tmp_path: Path) -> None:
     assert runner.invoke(app, args + ["--no-resume"]).exit_code == 0
     second = runner.invoke(app, args + ["--no-resume"])
     assert second.exit_code == 0, second.output
-    report = runs / "libtiff" / "CVE-2016-3186" / "run-1" / "report.json"
-    assert report.is_file()
+    report_path = runs / "libtiff" / "CVE-2016-3186" / "run-1" / "report.json"
+    assert report_path.is_file()
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    assert payload.get("resumed") is False
 
 
-def test_repair_unknown_lab_exits_nonzero(tmp_path: Path) -> None:
+def test_repair_unknown_lab_exits_two(tmp_path: Path) -> None:
     bug = tmp_path / "bug.json"
     bug.write_text("{}", encoding="utf-8")
     work = tmp_path / "work"
@@ -103,8 +130,35 @@ def test_repair_unknown_lab_exits_nonzero(tmp_path: Path) -> None:
             "docker",
         ],
     )
-    assert result.exit_code != 0
-    assert "lab adapter" in result.output.lower() or "lab adapter" in (result.stderr or "").lower()
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert "lab adapter" in err.lower()
+
+
+def test_repair_invalid_max_attempts_exits_two(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    result = runner.invoke(
+        app,
+        [
+            "repair",
+            "--project",
+            "libtiff",
+            "--vul-id",
+            "CVE-2016-3186",
+            "--bug-json",
+            str(bug),
+            "--work-dir",
+            str(work),
+            "--max-attempts",
+            "0",
+            "--no-resume",
+        ],
+    )
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
 
 
 def test_repair_invalid_run_id_exits_two(tmp_path: Path) -> None:
@@ -182,7 +236,7 @@ def test_batch_two_rows_isolated(tmp_path: Path) -> None:
     assert work_dirs[0] != work_dirs[1]
 
 
-def test_batch_duplicate_run_id_exits_two(tmp_path: Path) -> None:
+def test_batch_duplicate_run_id_exits_two_without_partial_runs(tmp_path: Path) -> None:
     bug = tmp_path / "bug.json"
     bug.write_text("{}", encoding="utf-8")
     batch = tmp_path / "batch.jsonl"
@@ -197,6 +251,7 @@ def test_batch_duplicate_run_id_exits_two(tmp_path: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
+    runs = tmp_path / "runs"
     result = runner.invoke(
         app,
         [
@@ -206,7 +261,7 @@ def test_batch_duplicate_run_id_exits_two(tmp_path: Path) -> None:
             "--batch-root",
             str(tmp_path / "works"),
             "--runs-dir",
-            str(tmp_path / "runs"),
+            str(runs),
             "--no-resume",
         ],
     )
@@ -214,3 +269,31 @@ def test_batch_duplicate_run_id_exits_two(tmp_path: Path) -> None:
     assert result.exit_code == 2, err
     assert "duplicate run_id" in err.lower()
     assert dup in err
+    assert not runs.exists() or not any(runs.rglob("report.json"))
+
+
+def test_batch_missing_bug_json_exits_two(tmp_path: Path) -> None:
+    batch = tmp_path / "batch.jsonl"
+    missing = tmp_path / "missing.json"
+    batch.write_text(
+        f'{{"project":"libtiff","vul_id":"CVE-A","bug_json":"{missing.as_posix()}"}}\n',
+        encoding="utf-8",
+    )
+    runs = tmp_path / "runs"
+    result = runner.invoke(
+        app,
+        [
+            "batch",
+            "--input",
+            str(batch),
+            "--batch-root",
+            str(tmp_path / "works"),
+            "--runs-dir",
+            str(runs),
+            "--no-resume",
+        ],
+    )
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert "bug_json not found" in err.lower()
+    assert not runs.exists() or not any(runs.rglob("report.json"))
