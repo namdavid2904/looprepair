@@ -99,6 +99,7 @@ def test_paper_mode_rejects_sink_mismatch():
     report = rank_candidates(
         items,
         RankingConfig.paper(),
+        expected_cwe="CWE-119",
         expected_sink="memcpy",
     )
 
@@ -158,16 +159,9 @@ def test_tsc_outside_zero_to_one_is_rejected(score):
         GuideSignals(tsc=score)
 
 
-def test_tsc_ratio_with_unique_greater_than_total_is_skipped():
-    candidate = make_item("candidate-a", 0.1).candidate
-    signals = GuideSignals(unique_taint_statements=120, total_statements=100)
-
-    report = rank_candidates(
-        [RankingItem(candidate=candidate, signals=signals)],
-        RankingConfig(),
-    )
-
-    assert report.ranked == []
+def test_tsc_ratio_with_unique_greater_than_total_is_rejected():
+    with pytest.raises(ValidationError):
+        GuideSignals(unique_taint_statements=120, total_statements=100)
 
 
 def test_tsc_ratio_with_negative_unique_is_rejected():
@@ -253,6 +247,7 @@ def test_skipped_sink_candidate_has_structured_reason():
     report = rank_candidates(
         [make_item("candidate-a", 0.9, sink="strcpy")],
         RankingConfig.paper(),
+        expected_cwe="CWE-119",
         expected_sink="memcpy",
     )
 
@@ -276,7 +271,7 @@ def test_unscorable_candidate_has_structured_reason():
 
 def test_paper_mode_requires_expected_sink():
     with pytest.raises(ValueError, match="expected_sink is required"):
-        rank_candidates([], RankingConfig.paper())
+        rank_candidates([], RankingConfig.paper(), expected_cwe="CWE-119")
 
 
 def test_fallback_candidate_ids_include_line_range():
@@ -330,9 +325,9 @@ def test_duplicate_candidate_ids_are_rejected():
         rank_candidates(items, RankingConfig(keep_k=2))
 
 
-def test_invalid_direct_tsc_falls_back_to_ratio():
-    signals = GuideSignals.model_construct(
-        tsc=1.2,
+def test_ratio_is_used_when_direct_tsc_is_missing():
+    signals = GuideSignals(
+        tsc=None,
         unique_taint_statements=8,
         total_statements=10,
     )
@@ -345,3 +340,56 @@ def test_invalid_direct_tsc_falls_back_to_ratio():
 
     assert len(report.ranked) == 1
     assert report.ranked[0].score == 0.8
+
+
+def test_candidate_ids_are_unique_after_sanitization():
+    first = make_item("a/b", 0.2)
+    second = make_item("a-b", 0.8)
+
+    with pytest.raises(ValueError, match="candidate_id values must be unique"):
+        rank_candidates([first, second], RankingConfig(keep_k=2))
+
+
+def test_fallback_candidate_ids_include_file_and_diff():
+    candidates = [
+        Candidate(
+            patched_function="void repaired() {}",
+            start_line=10,
+            end_line=15,
+            attempt=1,
+            metadata={"file": "src/first.c", "diff": "diff --git a/first.c"},
+        ),
+        Candidate(
+            patched_function="void repaired() {}",
+            start_line=10,
+            end_line=15,
+            attempt=1,
+            metadata={"file": "src/second.c", "diff": "diff --git a/second.c"},
+        ),
+    ]
+    items = [
+        RankingItem(candidate=candidate, signals=GuideSignals(tsc=0.5)) for candidate in candidates
+    ]
+
+    report = rank_candidates(items, RankingConfig(keep_k=2))
+
+    assert len(report.ranked) == 2
+    assert len({item.candidate_id for item in report.ranked}) == 2
+
+
+def test_paper_mode_requires_expected_cwe():
+    with pytest.raises(ValueError, match="expected_cwe is required"):
+        rank_candidates(
+            [],
+            RankingConfig.paper(),
+            expected_sink="memcpy",
+        )
+
+
+def test_blank_expected_cwe_is_rejected():
+    with pytest.raises(ValueError, match="expected_cwe must not be blank"):
+        rank_candidates(
+            [],
+            RankingConfig(),
+            expected_cwe=" ",
+        )

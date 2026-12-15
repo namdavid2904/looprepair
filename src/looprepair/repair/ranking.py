@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING, Literal
+
+from looprepair.contracts.candidate_ids import candidate_id as make_candidate_id
 
 if TYPE_CHECKING:
     from looprepair.contracts.models import Candidate, GuideSignals
@@ -70,18 +71,6 @@ class RankingReport:
     skipped: list[SkippedCandidate]
 
 
-def _candidate_id(candidate: Candidate) -> str:
-    supplied_id = candidate.metadata.get("candidate_id")
-    if isinstance(supplied_id, str) and supplied_id.strip():
-        return supplied_id
-
-    identity = (
-        f"{candidate.attempt}:{candidate.start_line}:{candidate.end_line}:"
-        f"{candidate.patched_function}"
-    )
-    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
-
-
 def _number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -124,10 +113,18 @@ def rank_candidates(
     expected_cwe: str | None = None,
     expected_sink: str | None = None,
 ) -> RankingReport:
-    if config.sink_check and (expected_sink is None or not expected_sink.strip()):
-        raise ValueError("expected_sink is required when sink_check is enabled")
+    if expected_cwe is not None and not expected_cwe.strip():
+        raise ValueError("expected_cwe must not be blank")
+    if expected_sink is not None and not expected_sink.strip():
+        raise ValueError("expected_sink must not be blank")
 
-    candidate_ids = [_candidate_id(item.candidate) for item in items]
+    if config.sink_check:
+        if expected_cwe is None:
+            raise ValueError("expected_cwe is required when sink_check is enabled")
+        if expected_sink is None:
+            raise ValueError("expected_sink is required when sink_check is enabled")
+
+    candidate_ids = [make_candidate_id(item.candidate) for item in items]
     if len(candidate_ids) != len(set(candidate_ids)):
         raise ValueError("candidate_id values must be unique within a ranking batch")
 
