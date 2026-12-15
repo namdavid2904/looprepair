@@ -13,6 +13,7 @@ Unknown names raise ``ConfigError``; never silently fall back to ``fake``.
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -48,6 +49,8 @@ class RepairBuildContext:
     vul_id: str
     bug_json: Path
     ledger_path: Path | None = None
+    lab_name: str = "fake"
+    allow_fake_lab: bool = False
 
 
 RepairFactory = Callable[[RepairBuildContext], RepairAdapter]
@@ -62,6 +65,31 @@ _PHASE1_RATES = Rates(
     valid_through=date(2027, 1, 14),
     source="https://developers.openai.com/api/docs/pricing",
 )
+
+_BACKEND_MODEL_NAMES = {
+    "fake": "fake",
+    "mock": "mock",
+    "openai": MODEL_SNAPSHOT,
+}
+
+
+def normalize_repair_name(name: str) -> str:
+    return name.strip().lower()
+
+
+def resolve_model_name(repair_name: str, requested: str | None) -> str:
+    """Force report identity to match the selected repair backend."""
+    key = normalize_repair_name(repair_name)
+    if key not in _BACKEND_MODEL_NAMES:
+        known = ", ".join(sorted(_BACKEND_MODEL_NAMES))
+        raise ConfigError(f"unknown repair adapter {repair_name!r}; known: {known}")
+    expected = _BACKEND_MODEL_NAMES[key]
+    if requested is not None and requested != expected:
+        raise ConfigError(
+            f"--model-name {requested!r} is incompatible with --repair {key!r}; "
+            f"expected {expected!r}"
+        )
+    return expected
 
 
 def _load_bug_document(bug_json: Path) -> dict:
@@ -119,11 +147,24 @@ def _mock_response_from_bug(bug_json: Path) -> str:
     )
 
 
-def _build_fake(_ctx: RepairBuildContext) -> RepairAdapter:
+def _require_pairing(ctx: RepairBuildContext, repair_key: str) -> None:
+    lab = ctx.lab_name.strip().lower()
+    if repair_key == "openai" and lab == "fake" and not ctx.allow_fake_lab:
+        raise ConfigError(
+            "openai repair with --lab fake stamps ACCEPT without real validation; "
+            "pass --allow-fake-lab to override for offline dry-runs"
+        )
+    if ctx.ledger_path is not None and repair_key != "openai":
+        raise ConfigError(f"--ledger is only valid with --repair openai (got {repair_key!r})")
+
+
+def _build_fake(ctx: RepairBuildContext) -> RepairAdapter:
+    _require_pairing(ctx, "fake")
     return FakeRepair()
 
 
 def _build_mock(ctx: RepairBuildContext) -> RepairAdapter:
+    _require_pairing(ctx, "mock")
     return RepairEngine(
         EngineSettings(max_attempts=ctx.settings.max_attempts),
         MockProvider(_mock_response_from_bug(ctx.bug_json)),
@@ -132,14 +173,16 @@ def _build_mock(ctx: RepairBuildContext) -> RepairAdapter:
 
 
 def _build_openai(ctx: RepairBuildContext) -> RepairAdapter:
+    _require_pairing(ctx, "openai")
     if ctx.ledger_path is None:
         raise ConfigError("openai repair requires --ledger (SQLite budget path)")
-    openai_settings = OpenAISettings()
-    if ctx.settings.model_name and ctx.settings.model_name != openai_settings.model:
+    today = date.today()
+    if not (_PHASE1_RATES.verified_on <= today <= _PHASE1_RATES.valid_through):
         raise ConfigError(
-            f"--model-name {ctx.settings.model_name!r} must match "
-            f"OpenAI snapshot {openai_settings.model!r}"
+            f"openai Phase-1 rates are not valid for {today.isoformat()} "
+            f"(window {_PHASE1_RATES.verified_on}..{_PHASE1_RATES.valid_through})"
         )
+    openai_settings = OpenAISettings()
     model_settings = ModelSettings(
         provider=openai_settings.provider,
         model=openai_settings.model,
@@ -149,15 +192,15 @@ def _build_openai(ctx: RepairBuildContext) -> RepairAdapter:
         request_timeout_seconds=openai_settings.request_timeout_seconds,
         max_retries=openai_settings.max_retries,
     )
-    ctx.ledger_path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        ctx.ledger_path.parent.mkdir(parents=True, exist_ok=True)
         ledger = Budget(
             ctx.ledger_path,
             model_settings,
             _PHASE1_RATES,
             PHASE1_LIMIT_MICRODOLLARS,
         )
-    except ValueError as exc:
+    except (ValueError, OSError, sqlite3.Error) as exc:
         raise ConfigError(f"budget ledger rejected: {exc}") from exc
     try:
         provider = OpenAIProvider(openai_settings, ledger)
@@ -165,6 +208,8 @@ def _build_openai(ctx: RepairBuildContext) -> RepairAdapter:
         raise ConfigError(
             f"openai provider unavailable: {exc.category.name}"
         ) from exc
+    # Ensure approved input + path exist before any paid dispatch.
+    _approved_lookup(ctx.bug_json, ctx.project, ctx.vul_id)
     return RepairEngine(
         EngineSettings(max_attempts=ctx.settings.max_attempts),
         provider,
@@ -192,13 +237,36 @@ def resolve_lab(name: str) -> LabAdapter:
 
 
 def resolve_repair(name: str, ctx: RepairBuildContext | None = None) -> RepairAdapter:
-    key = name.strip().lower()
+    key = normalize_repair_name(name)
     factory = KNOWN_REPAIRS.get(key)
     if factory is None:
         known = ", ".join(sorted(KNOWN_REPAIRS)) or "(none)"
         raise ConfigError(f"unknown repair adapter {name!r}; known: {known}")
-    if key == "fake":
-        return FakeRepair()
     if ctx is None:
+        if key == "fake":
+            return FakeRepair()
         raise ConfigError(f"repair adapter {name!r} requires scenario build context")
     return factory(ctx)
+
+
+def preflight_repair(name: str, ctx: RepairBuildContext) -> None:
+    """Validate repair construction inputs without leaking partial batch runs."""
+    key = normalize_repair_name(name)
+    if key not in KNOWN_REPAIRS:
+        resolve_repair(name, ctx)
+        return
+    _require_pairing(ctx, key)
+    if key == "fake":
+        return
+    load_repair_input(ctx.bug_json)
+    if key == "mock":
+        _mock_response_from_bug(ctx.bug_json)
+        return
+    if ctx.ledger_path is None:
+        raise ConfigError("openai repair requires --ledger (SQLite budget path)")
+    today = date.today()
+    if not (_PHASE1_RATES.verified_on <= today <= _PHASE1_RATES.valid_through):
+        raise ConfigError(
+            f"openai Phase-1 rates are not valid for {today.isoformat()} "
+            f"(window {_PHASE1_RATES.verified_on}..{_PHASE1_RATES.valid_through})"
+        )

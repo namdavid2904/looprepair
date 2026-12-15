@@ -340,6 +340,83 @@ def test_repair_invalid_run_id_exits_two(tmp_path: Path) -> None:
     err = (result.stderr or "") + result.output
     assert result.exit_code == 2, err
     assert bad_run_id in err or "path segment" in err.lower()
+    assert not (work / ".." / "escape").exists()
+    assert not any(tmp_path.glob("**/escape"))
+
+
+def test_repair_error_outcome_exits_one(tmp_path: Path, monkeypatch) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+
+    def _bad_run(self, scenario, *, source_hash=None, resume=None):  # noqa: ANN001
+        return RunReport(
+            project=scenario.project,
+            vul_id=scenario.vul_id,
+            run_id=scenario.run_id,
+            attempts=0,
+            final_outcome=ValidateOutcome.ERROR,
+            errors=["adapter boom"],
+            llm_calls=0,
+        )
+
+    monkeypatch.setattr("looprepair.cli.main.Orchestrator.run", _bad_run)
+    result = runner.invoke(
+        app,
+        [
+            "repair",
+            "--project",
+            "libtiff",
+            "--vul-id",
+            "CVE-2016-3186",
+            "--bug-json",
+            str(bug),
+            "--work-dir",
+            str(work),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--run-id",
+            "run-err",
+            "--no-resume",
+            "--lab",
+            "fake",
+            "--repair",
+            "fake",
+        ],
+    )
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 1, err
+    assert "adapter boom" in err
+
+
+def test_repair_model_name_mismatch_exits_two(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    result = runner.invoke(
+        app,
+        [
+            "repair",
+            "--project",
+            "libtiff",
+            "--vul-id",
+            "CVE-2016-3186",
+            "--bug-json",
+            str(bug),
+            "--work-dir",
+            str(work),
+            "--repair",
+            "fake",
+            "--model-name",
+            "gpt-4o-mini-2024-07-18",
+            "--no-resume",
+        ],
+    )
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert "incompatible" in err.lower()
 
 
 def test_batch_two_rows_isolated(tmp_path: Path) -> None:
@@ -446,3 +523,90 @@ def test_batch_missing_bug_json_exits_two(tmp_path: Path) -> None:
     assert result.exit_code == 2, err
     assert "bug_json not found" in err.lower()
     assert not runs.exists() or not any(runs.rglob("report.json"))
+
+
+def test_batch_bad_mid_row_preflight_without_partial_runs(tmp_path: Path) -> None:
+    good = tmp_path / "good.json"
+    good.write_text(
+        json.dumps(
+            {
+                "source": "int total(int a, int b) { return a - b; }",
+                "expected_behavior": "Return the sum of the two operands.",
+                "first_line": 1,
+                "source_file": "src/total.c",
+                "patched_function": "int total(int a, int b) { return a + b; }",
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}", encoding="utf-8")
+    batch = tmp_path / "batch.jsonl"
+    batch.write_text(
+        "\n".join(
+            [
+                (
+                    f'{{"project":"example","vul_id":"sum-regression",'
+                    f'"bug_json":"{good.as_posix()}","run_id":"run-ok"}}'
+                ),
+                (
+                    f'{{"project":"example","vul_id":"sum-regression",'
+                    f'"bug_json":"{bad.as_posix()}","run_id":"run-bad"}}'
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    runs = tmp_path / "runs"
+    result = runner.invoke(
+        app,
+        [
+            "batch",
+            "--input",
+            str(batch),
+            "--batch-root",
+            str(tmp_path / "works"),
+            "--runs-dir",
+            str(runs),
+            "--no-resume",
+            "--lab",
+            "fake",
+            "--repair",
+            "mock",
+        ],
+    )
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert not runs.exists() or not any(runs.rglob("report.json"))
+
+
+def test_batch_traversal_run_id_exits_two(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    batch = tmp_path / "batch.jsonl"
+    batch.write_text(
+        (
+            f'{{"project":"libtiff","vul_id":"CVE-A",'
+            f'"bug_json":"{bug.as_posix()}","run_id":"../../escape"}}\n'
+        ),
+        encoding="utf-8",
+    )
+    batch_root = tmp_path / "works"
+    result = runner.invoke(
+        app,
+        [
+            "batch",
+            "--input",
+            str(batch),
+            "--batch-root",
+            str(batch_root),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--no-resume",
+        ],
+    )
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert "path segment" in err.lower() or "run_id" in err.lower()
+    assert not (tmp_path / "escape").exists()

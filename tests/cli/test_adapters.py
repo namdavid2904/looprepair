@@ -6,7 +6,9 @@ import pytest
 from looprepair.cli.adapters import (
     RepairBuildContext,
     load_repair_input,
+    preflight_repair,
     resolve_lab,
+    resolve_model_name,
     resolve_repair,
 )
 from looprepair.control.config import Settings
@@ -17,13 +19,15 @@ from looprepair.repair.provider import MODEL_SNAPSHOT
 
 
 def _ctx(tmp_path: Path, bug: Path, **kwargs: object) -> RepairBuildContext:
-    return RepairBuildContext(
-        settings=Settings(runs_dir=tmp_path / "runs", max_attempts=2),
-        project="example",
-        vul_id="sum-regression",
-        bug_json=bug,
-        **kwargs,  # type: ignore[arg-type]
-    )
+    defaults: dict = {
+        "settings": Settings(runs_dir=tmp_path / "runs", max_attempts=2, model_name="mock"),
+        "project": "example",
+        "vul_id": "sum-regression",
+        "bug_json": bug,
+        "lab_name": "fake",
+    }
+    defaults.update(kwargs)
+    return RepairBuildContext(**defaults)  # type: ignore[arg-type]
 
 
 def _write_repair_bug(
@@ -58,6 +62,14 @@ def test_unknown_repair_fails_loud() -> None:
         resolve_repair("not-a-backend")
 
 
+def test_resolve_model_name_forces_backend_identity() -> None:
+    assert resolve_model_name("fake", None) == "fake"
+    assert resolve_model_name("mock", None) == "mock"
+    assert resolve_model_name("openai", None) == MODEL_SNAPSHOT
+    with pytest.raises(ConfigError, match="incompatible"):
+        resolve_model_name("mock", MODEL_SNAPSHOT)
+
+
 def test_mock_repair_builds_engine(tmp_path: Path) -> None:
     bug = tmp_path / "bug.json"
     _write_repair_bug(bug)
@@ -84,7 +96,48 @@ def test_openai_requires_ledger(tmp_path: Path) -> None:
     bug = tmp_path / "bug.json"
     _write_repair_bug(bug)
     with pytest.raises(ConfigError, match="--ledger"):
-        resolve_repair("openai", _ctx(tmp_path, bug))
+        resolve_repair(
+            "openai",
+            _ctx(
+                tmp_path,
+                bug,
+                settings=Settings(
+                    runs_dir=tmp_path / "runs",
+                    model_name=MODEL_SNAPSHOT,
+                    max_attempts=2,
+                ),
+                allow_fake_lab=True,
+            ),
+        )
+
+
+def test_openai_requires_allow_fake_lab(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    _write_repair_bug(bug)
+    with pytest.raises(ConfigError, match="allow-fake-lab"):
+        resolve_repair(
+            "openai",
+            _ctx(
+                tmp_path,
+                bug,
+                settings=Settings(
+                    runs_dir=tmp_path / "runs",
+                    model_name=MODEL_SNAPSHOT,
+                    max_attempts=2,
+                ),
+                ledger_path=tmp_path / "ledger.sqlite3",
+            ),
+        )
+
+
+def test_ledger_rejected_for_non_openai(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    _write_repair_bug(bug)
+    with pytest.raises(ConfigError, match="--ledger is only valid"):
+        resolve_repair(
+            "mock",
+            _ctx(tmp_path, bug, ledger_path=tmp_path / "ledger.sqlite3"),
+        )
 
 
 def test_openai_requires_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,29 +147,47 @@ def test_openai_requires_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     with pytest.raises(ConfigError, match="CREDENTIAL_MISSING|openai provider"):
         resolve_repair(
             "openai",
-            _ctx(tmp_path, bug, ledger_path=tmp_path / "ledger.sqlite3"),
+            _ctx(
+                tmp_path,
+                bug,
+                settings=Settings(
+                    runs_dir=tmp_path / "runs",
+                    model_name=MODEL_SNAPSHOT,
+                    max_attempts=2,
+                ),
+                ledger_path=tmp_path / "ledger.sqlite3",
+                allow_fake_lab=True,
+            ),
         )
 
 
-def test_openai_rejects_mismatched_model_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-not-used")
+def test_openai_ledger_directory_is_config_error(tmp_path: Path) -> None:
     bug = tmp_path / "bug.json"
     _write_repair_bug(bug)
-    ctx = RepairBuildContext(
-        settings=Settings(
-            runs_dir=tmp_path / "runs",
-            model_name="other-model",
-            max_attempts=2,
-        ),
-        project="example",
-        vul_id="sum-regression",
-        bug_json=bug,
-        ledger_path=tmp_path / "ledger.sqlite3",
-    )
-    with pytest.raises(ConfigError, match="must match"):
-        resolve_repair("openai", ctx)
+    ledger_dir = tmp_path / "not-a-file"
+    ledger_dir.mkdir()
+    with pytest.raises(ConfigError, match="budget ledger rejected"):
+        resolve_repair(
+            "openai",
+            _ctx(
+                tmp_path,
+                bug,
+                settings=Settings(
+                    runs_dir=tmp_path / "runs",
+                    model_name=MODEL_SNAPSHOT,
+                    max_attempts=2,
+                ),
+                ledger_path=ledger_dir,
+                allow_fake_lab=True,
+            ),
+        )
+
+
+def test_preflight_catches_mock_without_running(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    with pytest.raises(ConfigError, match="invalid repair input|mock_response"):
+        preflight_repair("mock", _ctx(tmp_path, bug))
 
 
 def test_load_repair_input_nested(tmp_path: Path) -> None:
@@ -136,4 +207,3 @@ def test_load_repair_input_nested(tmp_path: Path) -> None:
     )
     approved = load_repair_input(bug)
     assert approved.source.startswith("int f")
-    assert MODEL_SNAPSHOT  # snapshot constant still importable for openai path

@@ -13,10 +13,13 @@ from pydantic import ValidationError
 from looprepair.cli.adapters import (
     KNOWN_REPAIRS,
     RepairBuildContext,
+    preflight_repair,
     resolve_lab,
+    resolve_model_name,
     resolve_repair,
 )
 from looprepair.cli.batch import BatchRow, assign_row_isolation, load_batch_rows
+from looprepair.contracts.ids import assert_artifact_id
 from looprepair.contracts.models import RunReport, Scenario, ValidateOutcome
 from looprepair.control.artifacts import ArtifactStore, compute_source_hash
 from looprepair.control.config import Settings
@@ -47,10 +50,11 @@ def _resolve_source_hash(
 
 def _build_settings(
     *,
-    runs_dir: Path | None,
-    model_name: str | None,
-    experiment_id: str | None,
-    max_attempts: int | None,
+    runs_dir: Path | None = None,
+    model_name: str | None = None,
+    experiment_id: str | None = None,
+    max_attempts: int | None = None,
+    resume_by_default: bool | None = None,
 ) -> Settings:
     settings_kwargs: dict = {}
     if runs_dir is not None:
@@ -61,6 +65,8 @@ def _build_settings(
         settings_kwargs["experiment_id"] = experiment_id
     if max_attempts is not None:
         settings_kwargs["max_attempts"] = max_attempts
+    if resume_by_default is not None:
+        settings_kwargs["resume_by_default"] = resume_by_default
     try:
         return Settings(**settings_kwargs)
     except ValidationError as exc:
@@ -78,6 +84,12 @@ def _echo_report(report: RunReport) -> None:
         f"run_id={report.run_id} final_outcome={report.final_outcome} "
         f"plausible={report.plausible} llm_calls={llm}"
     )
+    for err in report.errors:
+        typer.echo(f"error: {err}", err=True)
+
+
+def _report_failed(report: RunReport) -> bool:
+    return bool(report.errors) or report.final_outcome == ValidateOutcome.ERROR
 
 
 def _run_scenario(
@@ -94,7 +106,6 @@ def _run_scenario(
     source_hash: str | None,
     source_paths: list[Path],
 ) -> RunReport:
-    work_dir.mkdir(parents=True, exist_ok=True)
     try:
         scenario = Scenario(
             project=project,
@@ -107,6 +118,7 @@ def _run_scenario(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
 
+    scenario.work_dir.mkdir(parents=True, exist_ok=True)
     orch = Orchestrator(
         lab_adapter,
         repair_adapter,
@@ -120,12 +132,51 @@ def _run_scenario(
     )
 
 
-def _prepare_batch_rows(rows: list[BatchRow], batch_root: Path) -> list[BatchRow]:
+def _repair_context(
+    *,
+    settings: Settings,
+    project: str,
+    vul_id: str,
+    bug_json: Path,
+    ledger: Path | None,
+    lab: str,
+    allow_fake_lab: bool,
+) -> RepairBuildContext:
+    return RepairBuildContext(
+        settings=settings,
+        project=project,
+        vul_id=vul_id,
+        bug_json=bug_json,
+        ledger_path=ledger,
+        lab_name=lab,
+        allow_fake_lab=allow_fake_lab,
+    )
+
+
+def _prepare_batch_rows(
+    rows: list[BatchRow],
+    batch_root: Path,
+    *,
+    settings: Settings,
+    repair_name: str,
+    lab: str,
+    ledger: Path | None,
+    allow_fake_lab: bool,
+) -> list[BatchRow]:
     """Isolate and validate every row before any orchestrator run."""
     prepared: list[BatchRow] = []
     seen_run_ids: set[str] = set()
     seen_work_dirs: set[Path] = set()
     for index, row in enumerate(rows):
+        try:
+            assert_artifact_id(row.project, field_name="project")
+            assert_artifact_id(row.vul_id, field_name="vul_id")
+            if row.run_id is not None:
+                assert_artifact_id(row.run_id, field_name="run_id")
+        except ValueError as exc:
+            typer.echo(f"batch row {index}: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+
         isolated = assign_row_isolation(row, batch_root, index)
         if isolated.run_id is None or isolated.work_dir is None:
             typer.echo(
@@ -133,9 +184,38 @@ def _prepare_batch_rows(rows: list[BatchRow], batch_root: Path) -> list[BatchRow
                 err=True,
             )
             raise typer.Exit(code=2)
+        try:
+            assert_artifact_id(isolated.run_id, field_name="run_id")
+        except ValueError as exc:
+            typer.echo(f"batch row {index}: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
         if not isolated.bug_json.is_file():
             typer.echo(f"bug_json not found: {isolated.bug_json}", err=True)
             raise typer.Exit(code=2)
+        try:
+            Scenario(
+                project=isolated.project,
+                vul_id=isolated.vul_id,
+                run_id=isolated.run_id,
+                bug_json=isolated.bug_json,
+                work_dir=isolated.work_dir,
+            )
+            preflight_repair(
+                repair_name,
+                _repair_context(
+                    settings=settings,
+                    project=isolated.project,
+                    vul_id=isolated.vul_id,
+                    bug_json=isolated.bug_json,
+                    ledger=ledger,
+                    lab=lab,
+                    allow_fake_lab=allow_fake_lab,
+                ),
+            )
+        except (ValidationError, ConfigError) as exc:
+            typer.echo(f"batch row {index}: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+
         work_key = isolated.work_dir.resolve()
         if isolated.run_id in seen_run_ids:
             typer.echo(
@@ -178,28 +258,34 @@ def repair_cmd(
     experiment_id: Annotated[str | None, typer.Option("--experiment-id")] = None,
     max_attempts: Annotated[int | None, typer.Option("--max-attempts")] = None,
     ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
+    allow_fake_lab: Annotated[bool, typer.Option("--allow-fake-lab")] = False,
 ) -> None:
     """Run one scenario through the control-plane orchestrator."""
     if source_path is None:
         source_path = []
+    try:
+        resolved_model = resolve_model_name(repair_name, model_name)
+    except ConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
     settings = _build_settings(
         runs_dir=runs_dir,
-        model_name=model_name,
+        model_name=resolved_model,
         experiment_id=experiment_id,
         max_attempts=max_attempts,
     )
+    ctx = _repair_context(
+        settings=settings,
+        project=project,
+        vul_id=vul_id,
+        bug_json=bug_json,
+        ledger=ledger,
+        lab=lab,
+        allow_fake_lab=allow_fake_lab,
+    )
     try:
         lab_adapter = resolve_lab(lab)
-        repair_adapter = resolve_repair(
-            repair_name,
-            RepairBuildContext(
-                settings=settings,
-                project=project,
-                vul_id=vul_id,
-                bug_json=bug_json,
-                ledger_path=ledger,
-            ),
-        )
+        repair_adapter = resolve_repair(repair_name, ctx)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
@@ -218,6 +304,8 @@ def repair_cmd(
         source_paths=source_path,
     )
     _echo_report(report)
+    if _report_failed(report):
+        raise typer.Exit(code=1)
 
 
 @app.command("batch")
@@ -240,6 +328,7 @@ def batch_cmd(
     experiment_id: Annotated[str | None, typer.Option("--experiment-id")] = None,
     max_attempts: Annotated[int | None, typer.Option("--max-attempts")] = None,
     ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
+    allow_fake_lab: Annotated[bool, typer.Option("--allow-fake-lab")] = False,
 ) -> None:
     """Run scenarios from a JSONL batch file sequentially."""
     if source_path is None:
@@ -248,6 +337,7 @@ def batch_cmd(
         resolve_lab(lab)
         if repair_name.strip().lower() not in KNOWN_REPAIRS:
             resolve_repair(repair_name)
+        resolved_model = resolve_model_name(repair_name, model_name)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
@@ -260,26 +350,37 @@ def batch_cmd(
 
     settings = _build_settings(
         runs_dir=runs_dir,
-        model_name=model_name,
+        model_name=resolved_model,
         experiment_id=experiment_id,
         max_attempts=max_attempts,
     )
 
     batch_root.mkdir(parents=True, exist_ok=True)
-    prepared = _prepare_batch_rows(rows, batch_root)
+    prepared = _prepare_batch_rows(
+        rows,
+        batch_root,
+        settings=settings,
+        repair_name=repair_name,
+        lab=lab,
+        ledger=ledger,
+        allow_fake_lab=allow_fake_lab,
+    )
 
+    any_failed = False
     for isolated in prepared:
         row_hash = isolated.source_hash if isolated.source_hash else source_hash
         row_paths = isolated.source_paths if isolated.source_paths else source_path
         try:
             repair_adapter = resolve_repair(
                 repair_name,
-                RepairBuildContext(
+                _repair_context(
                     settings=settings,
                     project=isolated.project,
                     vul_id=isolated.vul_id,
                     bug_json=isolated.bug_json,
-                    ledger_path=ledger,
+                    ledger=ledger,
+                    lab=lab,
+                    allow_fake_lab=allow_fake_lab,
                 ),
             )
         except ConfigError as exc:
@@ -300,6 +401,10 @@ def batch_cmd(
             source_paths=row_paths,
         )
         _echo_report(report)
+        if _report_failed(report):
+            any_failed = True
+    if any_failed:
+        raise typer.Exit(code=1)
 
 
 @app.command("smoke-status")
@@ -307,9 +412,9 @@ def smoke_status() -> None:
     """CI-safe orchestrator smoke using fake lab/repair adapters."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        settings = Settings(
+        settings = _build_settings(
             runs_dir=root / "runs",
-            model_name="fake-model",
+            model_name="fake",
             experiment_id="smoke",
             resume_by_default=False,
         )
@@ -331,7 +436,7 @@ def smoke_status() -> None:
             settings,
         )
         report = orch.run(scenario, source_hash="smoke", resume=False)
-        if report.errors or report.final_outcome != ValidateOutcome.ACCEPT:
+        if _report_failed(report) or report.final_outcome != ValidateOutcome.ACCEPT:
             typer.echo(
                 f"smoke-status failed: outcome={report.final_outcome} "
                 f"errors={report.errors}",
