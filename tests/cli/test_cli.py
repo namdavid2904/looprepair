@@ -108,12 +108,56 @@ def test_repair_invalid_run_id_exits_two(tmp_path: Path) -> None:
 def test_batch_two_rows_isolated(tmp_path: Path) -> None:
     bug = tmp_path / "bug.json"
     bug.write_text("{}", encoding="utf-8")
+    vul_id = "CVE-2016-3186"
     batch = tmp_path / "batch.jsonl"
     batch.write_text(
         "\n".join(
             [
-                f'{{"project":"libtiff","vul_id":"CVE-A","bug_json":"{bug.as_posix()}"}}',
-                f'{{"project":"libtiff","vul_id":"CVE-B","bug_json":"{bug.as_posix()}"}}',
+                f'{{"project":"libtiff","vul_id":"{vul_id}","bug_json":"{bug.as_posix()}"}}',
+                f'{{"project":"libtiff","vul_id":"{vul_id}","bug_json":"{bug.as_posix()}"}}',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    batch_root = tmp_path / "works"
+    result = runner.invoke(
+        app,
+        [
+            "batch",
+            "--input",
+            str(batch),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--batch-root",
+            str(batch_root),
+            "--no-resume",
+            "--source-hash",
+            "src1",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    vul_runs = tmp_path / "runs" / "libtiff" / vul_id
+    run_leaf_dirs = sorted(p.name for p in vul_runs.iterdir() if p.is_dir())
+    assert len(run_leaf_dirs) == 2
+    assert run_leaf_dirs[0] != run_leaf_dirs[1]
+    for run_id in run_leaf_dirs:
+        assert (vul_runs / run_id / "report.json").is_file()
+    work_dirs = sorted(p for p in batch_root.iterdir() if p.is_dir())
+    assert len(work_dirs) == 2
+    assert work_dirs[0] != work_dirs[1]
+
+
+def test_batch_duplicate_run_id_exits_two(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    batch = tmp_path / "batch.jsonl"
+    dup = "run-dup-1"
+    batch.write_text(
+        "\n".join(
+            [
+                f'{{"project":"libtiff","vul_id":"CVE-A","bug_json":"{bug.as_posix()}","run_id":"{dup}"}}',
+                f'{{"project":"libtiff","vul_id":"CVE-B","bug_json":"{bug.as_posix()}","run_id":"{dup}"}}',
             ]
         )
         + "\n",
@@ -125,17 +169,14 @@ def test_batch_two_rows_isolated(tmp_path: Path) -> None:
             "batch",
             "--input",
             str(batch),
-            "--runs-dir",
-            str(tmp_path / "runs"),
             "--batch-root",
             str(tmp_path / "works"),
+            "--runs-dir",
+            str(tmp_path / "runs"),
             "--no-resume",
-            "--source-hash",
-            "src1",
         ],
     )
-    assert result.exit_code == 0, result.output
-    runs = tmp_path / "runs" / "libtiff"
-    run_dirs = sorted(p.name for p in runs.iterdir() if p.is_dir())
-    assert len(run_dirs) == 2
-    assert run_dirs[0] != run_dirs[1]
+    err = (result.stderr or "") + result.output
+    assert result.exit_code == 2, err
+    assert "duplicate run_id" in err.lower()
+    assert dup in err

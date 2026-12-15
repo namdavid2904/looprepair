@@ -194,7 +194,12 @@ def batch_cmd(
 
     for index, row in enumerate(rows):
         isolated = assign_row_isolation(row, batch_root, index)
-        assert isolated.run_id is not None and isolated.work_dir is not None
+        if isolated.run_id is None or isolated.work_dir is None:
+            typer.echo(
+                "batch row missing run_id or work_dir after isolation",
+                err=True,
+            )
+            raise typer.Exit(code=2)
         work_key = isolated.work_dir.resolve()
         if isolated.run_id in seen_run_ids:
             typer.echo(
