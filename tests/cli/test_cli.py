@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from looprepair.cli.main import app
@@ -118,6 +119,7 @@ def test_repair_runs_with_mock_engine(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert "run-mock-1" in result.output
     assert "final_outcome=accept" in result.output
+    assert "validation=synthetic" in result.output
     report = tmp_path / "runs" / "example" / "sum-regression" / "run-mock-1" / "report.json"
     assert report.is_file()
 
@@ -708,3 +710,80 @@ def test_batch_traversal_run_id_exits_two(tmp_path: Path) -> None:
     assert result.exit_code == 2, err
     assert "path segment" in err.lower() or "run_id" in err.lower()
     assert not (tmp_path / "escape").exists()
+
+
+@pytest.fixture
+def repair_args(tmp_path: Path) -> list[str]:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    return [
+        "repair",
+        "--project",
+        "example",
+        "--vul-id",
+        "arithmetic",
+        "--bug-json",
+        str(bug),
+        "--work-dir",
+        str(tmp_path / "work"),
+        "--runs-dir",
+        str(tmp_path / "runs"),
+    ]
+
+
+def test_repair_missing_source_path_leaves_no_directories(tmp_path: Path, repair_args) -> None:
+    result = runner.invoke(app, repair_args + ["--source-path", str(tmp_path / "missing.c")])
+    assert result.exit_code == 2, result.output
+    assert "cannot read source path" in result.stderr
+    assert not (tmp_path / "work").exists()
+    assert not (tmp_path / "runs").exists()
+
+
+def test_repair_bad_encoding_is_an_input_error(tmp_path: Path, repair_args) -> None:
+    (tmp_path / "bug.json").write_bytes(b"\xff")
+    result = runner.invoke(app, repair_args + ["--repair", "mock"])
+    assert result.exit_code == 2, result.output
+    assert "not valid UTF-8 JSON" in result.stderr
+    assert not (tmp_path / "work").exists()
+    assert not (tmp_path / "runs").exists()
+
+
+def test_repair_report_storage_failure_is_an_infrastructure_error(tmp_path: Path, repair_args):
+    (tmp_path / "runs").write_text("fixture file", encoding="utf-8")
+    result = runner.invoke(app, repair_args + ["--no-resume"])
+    assert result.exit_code == 1, result.output
+    assert "infrastructure error" in result.stderr
+    assert "final_outcome=accept" not in result.output
+    assert (tmp_path / "runs").read_text() == "fixture file"
+
+
+@pytest.mark.parametrize("bad_input", ["encoding", "source-path"])
+def test_batch_input_failure_precedes_directory_creation(tmp_path: Path, bad_input: str) -> None:
+    batch = tmp_path / "batch.jsonl"
+    if bad_input == "encoding":
+        batch.write_bytes(b"\xff")
+        diagnostic = "cannot read batch file"
+    else:
+        bug = tmp_path / "bug.json"
+        bug.write_text("{}", encoding="utf-8")
+        first = {"project": "example", "vul_id": "first", "bug_json": str(bug)}
+        second = dict(first, vul_id="second", source_paths=[str(tmp_path / "missing.c")])
+        batch.write_text(f"{json.dumps(first)}\n{json.dumps(second)}\n", encoding="utf-8")
+        diagnostic = "cannot read source path"
+
+    result = runner.invoke(
+        app,
+        [
+            "batch",
+            "--input",
+            str(batch),
+            "--batch-root",
+            str(tmp_path / "works"),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert diagnostic in result.stderr
+    assert not (tmp_path / "works").exists()
+    assert not (tmp_path / "runs").exists()

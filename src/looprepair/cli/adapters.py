@@ -6,7 +6,7 @@ repair backends from the merged repair engine are also registered:
 - ``mock`` — ``RepairEngine`` + ``MockProvider``; approved input from ``bug_json``
 - ``openai`` — ``RepairEngine`` + ``OpenAIProvider`` + experiment ``Budget`` ledger
 
-``docker`` lab is still unknown until a concrete ``LabAdapter`` lands (#8).
+``DockerLab`` is implemented, and its registration as a CLI backend is pending.
 Unknown names raise ``ConfigError``; never silently fall back to ``fake``.
 """
 
@@ -97,8 +97,10 @@ def _load_bug_document(bug_json: Path) -> dict:
         raise ConfigError(f"bug_json not found: {bug_json}")
     try:
         payload = json.loads(bug_json.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise ConfigError(f"bug_json is not valid JSON: {bug_json}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"bug_json is not valid UTF-8 JSON: {bug_json}") from exc
+    except OSError as exc:
+        raise ConfigError(f"cannot read bug_json {bug_json}: {exc}") from exc
     if not isinstance(payload, dict):
         raise ConfigError(f"bug_json must be a JSON object: {bug_json}")
     return payload

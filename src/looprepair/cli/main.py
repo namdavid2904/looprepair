@@ -34,7 +34,7 @@ from looprepair.contracts.ids import assert_artifact_id
 from looprepair.contracts.models import RunReport, Scenario, ValidateOutcome
 from looprepair.control.artifacts import ArtifactStore, compute_source_hash
 from looprepair.control.config import Settings
-from looprepair.control.errors import ConfigError
+from looprepair.control.errors import ArtifactError, ConfigError
 from looprepair.control.orchestrator import Orchestrator
 from looprepair.lab.base import LabAdapter
 from looprepair.repair.base import RepairAdapter
@@ -53,7 +53,10 @@ def _resolve_source_hash(
     if source_hash:
         return source_hash
     if source_paths:
-        return compute_source_hash(source_paths)
+        try:
+            return compute_source_hash(source_paths)
+        except OSError as exc:
+            raise ConfigError(f"cannot read source path: {exc}") from exc
     return None
 
 
@@ -83,15 +86,16 @@ def _build_settings(
         raise typer.Exit(code=2) from exc
 
 
-def _echo_report(report: RunReport) -> None:
+def _echo_report(report: RunReport, *, lab: str) -> None:
     llm = (
         str(report.llm_calls)
         if "llm_calls" in report.model_fields_set
         else "unmeasured"
     )
+    validation = " validation=synthetic" if lab.strip().lower() == "fake" else ""
     typer.echo(
         f"run_id={report.run_id} final_outcome={report.final_outcome} "
-        f"plausible={report.plausible} llm_calls={llm}"
+        f"plausible={report.plausible} llm_calls={llm}{validation}"
     )
     for err in report.errors:
         typer.echo(f"error: {err}", err=True)
@@ -113,7 +117,6 @@ def _run_scenario(
     run_id: str,
     resume: bool | None,
     source_hash: str | None,
-    source_paths: list[Path],
 ) -> RunReport:
     try:
         scenario = Scenario(
@@ -140,11 +143,11 @@ def _run_scenario(
         ArtifactStore(settings.runs_dir),
         settings,
     )
-    return orch.run(
-        scenario,
-        source_hash=_resolve_source_hash(source_hash, source_paths),
-        resume=resume,
-    )
+    try:
+        return orch.run(scenario, source_hash=source_hash, resume=resume)
+    except (ArtifactError, OSError) as exc:
+        typer.echo(f"run_id={scenario.run_id} infrastructure error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
 
 def _repair_context(
@@ -177,6 +180,8 @@ def _prepare_batch_rows(
     lab: str,
     ledger: Path | None,
     allow_fake_lab: bool,
+    source_hash: str | None,
+    source_paths: list[Path],
 ) -> list[BatchRow]:
     """Isolate and validate every row before any orchestrator run."""
     prepared: list[BatchRow] = []
@@ -230,6 +235,9 @@ def _prepare_batch_rows(
                     allow_fake_lab=allow_fake_lab,
                 ),
             )
+            resolved_hash = _resolve_source_hash(
+                isolated.source_hash or source_hash, isolated.source_paths or source_paths
+            )
         except (ValidationError, ConfigError) as exc:
             typer.echo(f"batch row {index}: {exc}", err=True)
             raise typer.Exit(code=2) from exc
@@ -249,7 +257,7 @@ def _prepare_batch_rows(
             raise typer.Exit(code=2)
         seen_run_ids.add(isolated.run_id)
         seen_work_dirs.add(work_key)
-        prepared.append(isolated)
+        prepared.append(isolated.model_copy(update={"source_hash": resolved_hash}))
     return prepared
 
 
@@ -302,6 +310,7 @@ def repair_cmd(
         allow_fake_lab=allow_fake_lab,
     )
     try:
+        resolved_hash = _resolve_source_hash(source_hash, source_path)
         lab_adapter = resolve_lab(lab)
         repair_adapter = resolve_repair(repair_name, ctx)
     except ConfigError as exc:
@@ -324,10 +333,9 @@ def repair_cmd(
         work_dir=work_dir,
         run_id=resolved_run_id,
         resume=resume,
-        source_hash=source_hash,
-        source_paths=source_path,
+        source_hash=resolved_hash,
     )
-    _echo_report(report)
+    _echo_report(report, lab=lab)
     if _report_failed(report):
         raise typer.Exit(code=1)
 
@@ -379,12 +387,6 @@ def batch_cmd(
         max_attempts=max_attempts,
     )
 
-    try:
-        batch_root.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        typer.echo(f"cannot create batch-root {batch_root}: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-
     prepared = _prepare_batch_rows(
         rows,
         batch_root,
@@ -393,13 +395,18 @@ def batch_cmd(
         lab=lab,
         ledger=ledger,
         allow_fake_lab=allow_fake_lab,
+        source_hash=source_hash,
+        source_paths=source_path,
     )
+    try:
+        batch_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        typer.echo(f"cannot create batch-root {batch_root}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
 
     ok = 0
     errored = 0
     for isolated in prepared:
-        row_hash = isolated.source_hash if isolated.source_hash else source_hash
-        row_paths = isolated.source_paths if isolated.source_paths else source_path
         try:
             repair_adapter = resolve_repair(
                 repair_name,
@@ -432,10 +439,9 @@ def batch_cmd(
                 salt=str(isolated.bug_json.resolve()),
             ),
             resume=resume,
-            source_hash=row_hash,
-            source_paths=row_paths,
+            source_hash=isolated.source_hash,
         )
-        _echo_report(report)
+        _echo_report(report, lab=lab)
         if _report_failed(report):
             errored += 1
         else:

@@ -130,6 +130,44 @@ def test_cache_key_matches_helper(tmp_path: Path) -> None:
     assert store.cache_key_matches("p", "v", "missing-run", key) is False
 
 
+def test_replacing_analysis_invalidates_its_previous_key(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path)
+    scope = ("p", "v", "run-1")
+    other_scope = ("p", "v", "run-2")
+    store.save_analyze(*scope, AnalyzeResult(ok=True, bug_type="old"))
+    store.save_cache_key(*scope, "old-key")
+    store.save_cache_key(*other_scope, "other-key")
+
+    # The second write in the protocol (the new key) hasn't happened yet.
+    store.save_analyze(*scope, AnalyzeResult(ok=True, bug_type="new"))
+    assert store.load_analyze(*scope).bug_type == "new"
+    assert not store.cache_key_matches(*scope, "old-key")
+    assert store.cache_key_matches(*other_scope, "other-key")
+    store.save_cache_key(*scope, "new-key")
+    assert store.cache_key_matches(*scope, "new-key")
+
+
+@pytest.mark.parametrize("field", ["project", "vul_id", "run_id"])
+def test_report_scope_is_checked_on_save_and_load(tmp_path: Path, field: str) -> None:
+    store = ArtifactStore(tmp_path)
+    scope = ("p", "v", "run-1")
+    report = RunReport(project="p", vul_id="v", run_id="run-1", attempts=0, llm_calls=0)
+    path = store.save_report(*scope, report)
+    original = path.read_bytes()
+    foreign = report.model_copy(update={field: "different"})
+
+    with pytest.raises(ArtifactError, match="report identity"):
+        store.save_report(*scope, foreign)
+    assert path.read_bytes() == original
+    loaded = store.load_report(*scope)
+    assert loaded.llm_calls == 0 and "llm_calls" in loaded.model_fields_set
+    assert "wall_clock_seconds" not in loaded.model_fields_set
+
+    path.write_text(foreign.artifact_json(), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="report identity"):
+        store.load_report(*scope)
+
+
 def test_completed_attempts_and_has_helpers(tmp_path: Path) -> None:
     store = ArtifactStore(tmp_path)
     assert store.completed_attempts("p", "v", "run-1") == []

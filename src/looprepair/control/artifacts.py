@@ -56,6 +56,11 @@ def _store_id(kind: str, value: str) -> str:
         raise ArtifactError(str(exc)) from exc
 
 
+def _check_report_scope(report: RunReport, scope: tuple[str, str, str], path: Path) -> None:
+    if (report.project, report.vul_id, report.run_id) != scope:
+        raise ArtifactError(f"report identity does not match its artifact scope: {path}")
+
+
 class ArtifactStore:
     def __init__(self, runs_dir: Path) -> None:
         self.runs_dir = runs_dir
@@ -82,6 +87,8 @@ class ArtifactStore:
 
     def save_analyze(self, project: str, vul_id: str, run_id: str, result: AnalyzeResult) -> Path:
         path = self.run_dir(project, vul_id, run_id) / "analyze.json"
+        # An interrupted replacement must never leave the old key pointing at new analysis.
+        path.with_name("cache_key.txt").unlink(missing_ok=True)
         self._atomic_write_text(path, result.model_dump_json())
         return path
 
@@ -120,11 +127,15 @@ class ArtifactStore:
 
     def save_report(self, project: str, vul_id: str, run_id: str, report: RunReport) -> Path:
         path = self.run_dir(project, vul_id, run_id) / "report.json"
+        _check_report_scope(report, (project, vul_id, run_id), path)
         self._atomic_write_text(path, report.artifact_json())
         return path
 
     def load_report(self, project: str, vul_id: str, run_id: str) -> RunReport:
-        return self._read_model(self.run_dir(project, vul_id, run_id) / "report.json", RunReport)
+        path = self.run_dir(project, vul_id, run_id) / "report.json"
+        report = self._read_model(path, RunReport)
+        _check_report_scope(report, (project, vul_id, run_id), path)
+        return report
 
     def _llm_attempt_path(self, project: str, vul_id: str, run_id: str, attempt: int) -> Path:
         return self.run_dir(project, vul_id, run_id) / f"llm_attempt_{attempt}.json"

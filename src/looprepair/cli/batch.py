@@ -20,7 +20,7 @@ class BatchRow(BaseModel):
 def load_batch_rows(path: Path) -> list[BatchRow]:
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ValueError(f"cannot read batch file {path}: {exc}") from exc
     rows: list[BatchRow] = []
     for line_no, line in enumerate(text.splitlines(), start=1):
