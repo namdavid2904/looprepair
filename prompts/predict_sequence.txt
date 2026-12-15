@@ -1,0 +1,17 @@
+# Upstream-derived from Fino2020/LoopRepair@d71a938 src/prompt/predict_sequence.txt
+# Placeholders: {function}, {line}, {number}
+
+// Generate a repair sequence for the vulnerable function
+
+// Vulnerable Function
+{function}
+
+// Ground-Truth Patch Diff (Line number is corresponding with the vulnerable version, + represents here need to add a code block, - represents here need to remove a line)
+Please consider a repair patch diff by yourself.
+
+Let's think step by step.
+Step 1: The detected vulnerable line that triggerred the vulnerability is {line} in line {number}.
+Step 2: In order to repair this vulnerability, you need to consider how to repair this vulnerability is best.
+Step 3 - Please generate the sequence that represents the where need to remove and where need to add, where [ADD] token indicates potential patch hunk locations within the function and [X] means to repair this vulnerability, we need to remove Line X. It is worth noting that X is a placeholder that should be replaced with the specific line number.
+
+// Sequence
