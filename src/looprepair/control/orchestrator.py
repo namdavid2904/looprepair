@@ -16,8 +16,9 @@ from looprepair.contracts.models import (
     ValidateOutcome,
     ValidateResult,
 )
-from looprepair.control.artifacts import ArtifactStore, analysis_cache_key
+from looprepair.control.artifacts import ArtifactStore, LlmPhase, analysis_cache_key
 from looprepair.control.config import Settings
+from looprepair.control.measurements import reconcile_llm_calls
 from looprepair.control.policy import should_refine, should_stop_after_validate
 from looprepair.lab.base import LabAdapter
 from looprepair.repair.base import RepairAdapter
@@ -67,7 +68,11 @@ class Orchestrator:
 
         try:
             if do_resume:
-                prior_wall = self._seed_from_prior_report(scenario, report)
+                prior_wall = self._seed_measurements(scenario, report)
+            else:
+                self.store.clear_llm_attempts(
+                    scenario.project, scenario.vul_id, scenario.run_id
+                )
 
             self._timed(report, "rebuild", lambda: self.lab.rebuild(scenario))
             analyze, hit = self._analyze(scenario, source_hash, fingerprint, do_resume, report)
@@ -134,21 +139,32 @@ class Orchestrator:
 
         return self._finish(report, wall_start, scenario, prior_wall)
 
-    def _seed_from_prior_report(self, scenario: Scenario, report: RunReport) -> float:
-        """Load cumulative metrics from an existing report.json for this run_id.
+    def _seed_measurements(self, scenario: Scenario, report: RunReport) -> float:
+        """Seed cumulative metrics from attested report + LLM attempt ledger.
 
-        Missing report → start fresh. Corrupt report → raise ArtifactError (fail loud).
+        Missing report is fine. Corrupt report/ledger → ArtifactError (fail loud).
+        Unmeasured legacy zeros are not copied. Report ahead of ledger fails loud.
         """
-        path = (
-            self.store.run_dir(scenario.project, scenario.vul_id, scenario.run_id) / "report.json"
-        )
-        if not path.is_file():
-            return 0.0
-        prev = self.store.load_report(scenario.project, scenario.vul_id, scenario.run_id)
-        report.llm_calls = prev.llm_calls
-        report.timings = list(prev.timings)
-        report.errors = list(prev.errors)
-        return prev.wall_clock_seconds
+        p, v, r = scenario.project, scenario.vul_id, scenario.run_id
+        path = self.store.run_dir(p, v, r) / "report.json"
+        attested: int | None = None
+        prior_wall = 0.0
+        if path.is_file():
+            prev = self.store.load_report(p, v, r)
+            if "llm_calls" in prev.model_fields_set:
+                attested = prev.llm_calls
+            if "wall_clock_seconds" in prev.model_fields_set:
+                prior_wall = prev.wall_clock_seconds
+            report.timings = list(prev.timings)
+            report.errors = list(prev.errors)
+        ledger_count = self.store.count_llm_attempts(p, v, r)
+        reconciled = reconcile_llm_calls(attested=attested, ledger_count=ledger_count)
+        if reconciled is not None:
+            report.llm_calls = reconciled
+            if ledger_count == 0 and reconciled > 0:
+                # Promote legacy report-only counts into the ledger.
+                self.store.backfill_llm_attempts(p, v, r, reconciled)
+        return prior_wall
 
     def _finish(
         self,
@@ -161,6 +177,29 @@ class Orchestrator:
         report.wall_clock_seconds = round(prior_wall + process_seconds, 6)
         self.store.save_report(scenario.project, scenario.vul_id, scenario.run_id, report)
         return report
+
+    def _record_llm_call(
+        self,
+        scenario: Scenario,
+        attempt: int,
+        phase: LlmPhase,
+        report: RunReport,
+    ) -> None:
+        """Append ledger evidence before the provider call; set llm_calls from ledger."""
+        p, v, r = scenario.project, scenario.vul_id, scenario.run_id
+        self.store.begin_llm_attempt(p, v, r, attempt, phase)
+        report.llm_calls = self.store.count_llm_attempts(p, v, r)
+
+    def _finish_llm_call(
+        self, scenario: Scenario, attempt: int, *, ok: bool
+    ) -> None:
+        self.store.finish_llm_attempt(
+            scenario.project,
+            scenario.vul_id,
+            scenario.run_id,
+            attempt,
+            "completed" if ok else "failed",
+        )
 
     def _timed(self, report: RunReport, stage: str, fn: Callable[[], T]) -> T:
         start = time.perf_counter()
@@ -256,8 +295,13 @@ class Orchestrator:
         report: RunReport,
     ) -> tuple[Candidate, ValidateResult]:
         def _gen() -> Candidate:
-            report.llm_calls += 1  # count attempted call (even if it raises)
-            cand = self.repair.generate(scenario, analyze)
+            self._record_llm_call(scenario, attempt, "generate", report)
+            try:
+                cand = self.repair.generate(scenario, analyze)
+            except Exception:
+                self._finish_llm_call(scenario, attempt, ok=False)
+                raise
+            self._finish_llm_call(scenario, attempt, ok=True)
             if cand.attempt != attempt:
                 cand = cand.model_copy(update={"attempt": attempt})
             self.store.save_candidate(
@@ -287,10 +331,15 @@ class Orchestrator:
             return None
 
         def _ref() -> Candidate:
-            report.llm_calls += 1  # count attempted call (even if it raises)
-            cand = self.repair.refine(
-                scenario, analyze, prev_candidate, prev_validate, guide
-            )
+            self._record_llm_call(scenario, attempt, "refine", report)
+            try:
+                cand = self.repair.refine(
+                    scenario, analyze, prev_candidate, prev_validate, guide
+                )
+            except Exception:
+                self._finish_llm_call(scenario, attempt, ok=False)
+                raise
+            self._finish_llm_call(scenario, attempt, ok=True)
             if cand.attempt != attempt:
                 cand = cand.model_copy(update={"attempt": attempt})
             self.store.save_candidate(

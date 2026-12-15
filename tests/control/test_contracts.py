@@ -135,6 +135,22 @@ def test_run_report_default_schema_version() -> None:
     assert report.schema_version == "2"
 
 
+def test_run_report_artifact_json_round_trip_preserves_measured_zero() -> None:
+    report = RunReport(
+        project="p",
+        vul_id="v",
+        run_id="run-1",
+        attempts=1,
+        llm_calls=0,
+        wall_clock_seconds=0.0,
+    )
+    loaded = RunReport.model_validate_json(report.artifact_json())
+    assert "llm_calls" in loaded.model_fields_set
+    assert loaded.llm_calls == 0
+    assert loaded.measured_fields is not None
+    assert "llm_calls" in loaded.measured_fields
+
+
 def test_guide_signals_round_trip() -> None:
     raw = GuideSignals(cwe="CWE-119", sink="memcpy", taint_summary="src→sink").model_dump_json()
     loaded = GuideSignals.model_validate_json(raw)

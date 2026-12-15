@@ -467,3 +467,158 @@ def test_resume_without_source_hash_reanalyzes(tmp_path: Path) -> None:
     )
     assert lab2.analyze_calls == 1
     assert report.analysis_cache_hit is False
+
+
+def test_happy_path_writes_llm_ledger(tmp_path: Path) -> None:
+    lab = FakeLab([ValidateOutcome.ACCEPT])
+    orch, _, settings = _orch(tmp_path, lab)
+    report = orch.run(_scenario(tmp_path), source_hash="src1")
+    store = ArtifactStore(settings.runs_dir)
+    assert report.llm_calls == 1
+    assert store.count_llm_attempts("libtiff", "CVE-2016-3186", "run-1") == 1
+    records = store.list_llm_attempts("libtiff", "CVE-2016-3186", "run-1")
+    assert records[0].phase == "generate"
+    assert records[0].status == "completed"
+    loaded = store.load_report("libtiff", "CVE-2016-3186", "run-1")
+    assert "llm_calls" in loaded.model_fields_set
+    assert loaded.llm_calls == 1
+
+
+def test_failed_generate_marks_ledger_failed(tmp_path: Path) -> None:
+    class BoomRepair(FakeRepair):
+        def generate(self, scenario: Scenario, analyze: AnalyzeResult) -> Candidate:
+            self.generate_calls += 1
+            raise RuntimeError("provider 500")
+
+    settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model")
+    store = ArtifactStore(settings.runs_dir)
+    report = Orchestrator(FakeLab(), BoomRepair(), store, settings).run(
+        _scenario(tmp_path), source_hash="src1"
+    )
+    assert report.llm_calls == 1
+    assert store.count_llm_attempts("libtiff", "CVE-2016-3186", "run-1") == 1
+    assert store.list_llm_attempts("libtiff", "CVE-2016-3186", "run-1")[0].status == "failed"
+
+
+def test_resume_lifts_llm_calls_from_ledger_when_report_lags(tmp_path: Path) -> None:
+    """Crash after ledger/candidate but before save_report: lift from ledger."""
+    settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model", max_attempts=3)
+    store = ArtifactStore(settings.runs_dir)
+    scenario = _scenario(tmp_path)
+    _seed_analyze(store, settings)
+    _seed_attempt(store, 1, ValidateOutcome.STILL_CRASHES)
+    store.begin_llm_attempt("libtiff", "CVE-2016-3186", "run-1", attempt=1, phase="generate")
+    store.finish_llm_attempt("libtiff", "CVE-2016-3186", "run-1", attempt=1, status="completed")
+    # Stale report under-counts (lagged behind ledger).
+    store.save_report(
+        "libtiff",
+        "CVE-2016-3186",
+        "run-1",
+        RunReport(
+            project="libtiff",
+            vul_id="CVE-2016-3186",
+            run_id="run-1",
+            attempts=1,
+            llm_calls=0,
+            plausible=False,
+            resumed=False,
+            final_outcome=ValidateOutcome.STILL_CRASHES,
+            model_name="fake-model",
+            config_fingerprint=settings.config_fingerprint(),
+        ),
+    )
+
+    lab = FakeLab([ValidateOutcome.STILL_CRASHES, ValidateOutcome.ACCEPT])
+    report = Orchestrator(lab, FakeRepair(), store, settings).run(
+        scenario, source_hash="src1", resume=True
+    )
+    assert report.llm_calls == 2  # lifted 1 from ledger + 1 refine
+    assert store.count_llm_attempts("libtiff", "CVE-2016-3186", "run-1") == 2
+    assert report.plausible is True
+
+
+def test_resume_fails_when_report_ahead_of_ledger(tmp_path: Path) -> None:
+    settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model", max_attempts=3)
+    store = ArtifactStore(settings.runs_dir)
+    scenario = _scenario(tmp_path)
+    _seed_analyze(store, settings)
+    _seed_attempt(store, 1, ValidateOutcome.STILL_CRASHES)
+    store.begin_llm_attempt("libtiff", "CVE-2016-3186", "run-1", attempt=1, phase="generate")
+    store.finish_llm_attempt("libtiff", "CVE-2016-3186", "run-1", attempt=1, status="completed")
+    store.save_report(
+        "libtiff",
+        "CVE-2016-3186",
+        "run-1",
+        RunReport(
+            project="libtiff",
+            vul_id="CVE-2016-3186",
+            run_id="run-1",
+            attempts=1,
+            llm_calls=5,
+            plausible=False,
+            resumed=False,
+            final_outcome=ValidateOutcome.STILL_CRASHES,
+            model_name="fake-model",
+            config_fingerprint=settings.config_fingerprint(),
+        ),
+    )
+    report = Orchestrator(FakeLab(), FakeRepair(), store, settings).run(
+        scenario, source_hash="src1", resume=True
+    )
+    assert report.final_outcome == ValidateOutcome.ERROR
+    assert report.plausible is False
+    assert any("llm_calls" in e for e in report.errors)
+
+
+def test_resume_does_not_double_count_existing_ledger_row(tmp_path: Path) -> None:
+    """Ledger without candidate: retry generate once, keep llm_calls==1."""
+    settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model")
+    store = ArtifactStore(settings.runs_dir)
+    scenario = _scenario(tmp_path)
+    _seed_analyze(store, settings)
+    store.begin_llm_attempt("libtiff", "CVE-2016-3186", "run-1", attempt=1, phase="generate")
+    # Crash before candidate: status stays started.
+
+    lab = FakeLab([ValidateOutcome.ACCEPT])
+    repair = FakeRepair()
+    report = Orchestrator(lab, repair, store, settings).run(
+        scenario, source_hash="src1", resume=True
+    )
+    assert repair.generate_calls == 1
+    assert report.llm_calls == 1
+    assert store.count_llm_attempts("libtiff", "CVE-2016-3186", "run-1") == 1
+
+
+def test_fresh_run_clears_prior_ledger(tmp_path: Path) -> None:
+    settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model")
+    store = ArtifactStore(settings.runs_dir)
+    store.begin_llm_attempt("libtiff", "CVE-2016-3186", "run-1", attempt=1, phase="generate")
+    store.begin_llm_attempt("libtiff", "CVE-2016-3186", "run-1", attempt=2, phase="refine")
+    report = Orchestrator(FakeLab([ValidateOutcome.ACCEPT]), FakeRepair(), store, settings).run(
+        _scenario(tmp_path), source_hash="src1", resume=False
+    )
+    assert report.llm_calls == 1
+    assert store.count_llm_attempts("libtiff", "CVE-2016-3186", "run-1") == 1
+
+
+def test_unmeasured_prior_report_does_not_seed_fake_zero(tmp_path: Path) -> None:
+    """Legacy report.json with default zeros must not attest llm_calls=0 on resume."""
+    settings = Settings(runs_dir=tmp_path / "runs", model_name="fake-model", max_attempts=3)
+    store = ArtifactStore(settings.runs_dir)
+    scenario = _scenario(tmp_path)
+    _seed_analyze(store, settings)
+    _seed_attempt(store, 1, ValidateOutcome.STILL_CRASHES)
+    root = store.run_dir("libtiff", "CVE-2016-3186", "run-1")
+    (root / "report.json").write_text(
+        '{"schema_version":"2","project":"libtiff","vul_id":"CVE-2016-3186",'
+        '"run_id":"run-1","attempts":1,"plausible":false,"resumed":false,'
+        '"llm_calls":0,"wall_clock_seconds":0.0,"timings":[],"errors":[],'
+        '"final_outcome":"still_crashes"}',
+        encoding="utf-8",
+    )
+    lab = FakeLab([ValidateOutcome.STILL_CRASHES, ValidateOutcome.ACCEPT])
+    report = Orchestrator(lab, FakeRepair(), store, settings).run(
+        scenario, source_hash="src1", resume=True
+    )
+    assert report.llm_calls == 1  # only this process's refine; not "0 + 1" from fake zero
+    assert report.plausible is True

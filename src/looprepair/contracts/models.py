@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from looprepair.contracts.ids import assert_artifact_id
+
+_MEASUREMENT_FIELDS = ("llm_calls", "wall_clock_seconds")
 
 
 class ValidateOutcome(StrEnum):
@@ -98,10 +100,49 @@ class RunReport(BaseModel):
     skip: str | None = None
     llm_calls: int = Field(default=0, ge=0)
     wall_clock_seconds: float = Field(default=0.0, ge=0.0)
+    measured_fields: tuple[Literal["llm_calls", "wall_clock_seconds"], ...] | None = None
     timings: list[StageTiming] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     final_outcome: ValidateOutcome | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    def with_measurement_provenance(self) -> RunReport:
+        """Attest to values explicitly set by the producer or restored from a report."""
+        return self.model_copy(
+            update={
+                "schema_version": self.schema_version,
+                "measured_fields": tuple(
+                    name for name in _MEASUREMENT_FIELDS if name in self.model_fields_set
+                ),
+            }
+        )
+
+    def artifact_json(self) -> str:
+        """Serialize a report while preserving the distinction between zero and unset."""
+        # Global exclude_unset would drop timings and errors that callers append in place.
+        return self.with_measurement_provenance().model_dump_json(
+            exclude=set(_MEASUREMENT_FIELDS) - self.model_fields_set,
+        )
+
+    @staticmethod
+    def normalize_wire_measurements(value: dict[str, Any]) -> dict[str, Any]:
+        """Remove unattested defaults from serialized reports."""
+        measured = value.get("measured_fields")
+        normalized = value.copy()
+        for name in _MEASUREMENT_FIELDS:
+            if measured is None and value.get(name) == 0:
+                # Legacy JSON included default zeros with no indication they were measured.
+                normalized.pop(name, None)
+            elif isinstance(measured, (list, tuple)) and name not in measured:
+                normalized.pop(name, None)
+        return normalized
+
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_wire_measurement_presence(cls, value: Any, info: ValidationInfo) -> Any:
+        if info.mode == "json" and isinstance(value, dict):
+            return cls.normalize_wire_measurements(value)
+        return value
 
     @field_validator("project", "vul_id", "run_id")
     @classmethod
