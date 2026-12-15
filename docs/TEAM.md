@@ -72,3 +72,9 @@ Four people. One owner per folder. Others may help; the owner merges and explain
 - Contracts in `src/looprepair/contracts/` are frozen: change only with agreement across packages that import them.
 - Prefer fail-loud errors and typed reports over silent skips.
 - After `ci` is green on `master`, require the `ci` check on PRs into `master`.
+
+## Ownership questions for team review
+
+- Confirm who coordinates the DockerLab handoff across CLI registration, validator configuration, and artifact ownership.
+- Discuss any proposed changes to function extraction, ranking, or CI responsibilities as a team. The agreements above apply until the team decides otherwise.
+- Nam must explicitly review PR #11's changes to `src/looprepair/control/` and `src/looprepair/cli/` before merge.

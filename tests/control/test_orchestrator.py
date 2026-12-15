@@ -457,6 +457,28 @@ def test_report_identity_fields_set(tmp_path: Path) -> None:
     assert loaded.config_fingerprint == report.config_fingerprint
 
 
+def test_resume_rejects_conflicting_report_fingerprint_without_touching_checkpoints(
+    tmp_path: Path,
+) -> None:
+    scenario = _scenario(tmp_path)
+    original, _, settings = _orch(tmp_path, FakeLab(), max_attempts=1)
+    assert original.run(scenario, resume=False).final_outcome == ValidateOutcome.ACCEPT
+    ids = (scenario.project, scenario.vul_id, scenario.run_id)
+    run_dir = original.store.run_dir(*ids)
+    before = {entry.name: entry.read_bytes() for entry in run_dir.iterdir()}
+
+    lab = FakeLab()
+    repair = FakeRepair()
+    changed = settings.model_copy(update={"max_attempts": 2})
+    report = Orchestrator(lab, repair, original.store, changed).run(scenario, resume=True)
+
+    assert report.final_outcome == ValidateOutcome.ERROR
+    assert "resume configuration differs" in report.errors[0]
+    assert "llm_calls" not in report.model_fields_set
+    assert lab.rebuild_calls == repair.generate_calls == repair.refine_calls == 0
+    assert {entry.name: entry.read_bytes() for entry in run_dir.iterdir()} == before
+
+
 def test_resume_without_source_hash_reanalyzes(tmp_path: Path) -> None:
     lab = FakeLab([ValidateOutcome.ACCEPT])
     orch, _, settings = _orch(tmp_path, lab)

@@ -72,6 +72,8 @@ The control-plane artifact writer keeps schema version 2 explicit and lists meas
 
 On resume, the orchestrator writes through `ArtifactStore.save_report`. LLM call counts come from the attempt ledger or an attested prior report. When earlier checkpointed work has no elapsed measurement, the cumulative wall-clock value stays unavailable and per-stage timings remain in the report.
 
+The report's project, case, and run IDs must match its artifact directory. If the prior report attests to a different configuration fingerprint, resume fails and requires a new run ID.
+
 ```bash
 python -m looprepair.platform.experiment_cli \
   --config experiments/out/config/phase2.toml --mode import --run-id phase2-records \
@@ -112,7 +114,7 @@ The suite never loads `.env` or dispatches API requests. For the separate provid
 
 ## Dependencies and Phase 2 handoff
 
-This review pass is based on master at `4458f93`, which includes the v2 control store from PR #6 and the validation engine from PR #4. Lab PR #2 at `e2b32e4` provides setup scripts and historical evidence. PR #7 at `3d20a89` provides a ranking function for `GuideSignals`. The concrete control-plane runner, lab invocation, and genuine matched conditions remain pending.
+The control orchestrator and CLI, validation engine, DockerLab, and ranking helpers are merged, and the CLI selects DockerLab with `--lab docker`. No genuine run through the container has been recorded yet, and matched experiment conditions remain pending.
 
 | Experiments | Owner and interface | Missing evidence or integration | Verification after integration |
 | --- | --- | --- | --- |

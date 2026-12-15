@@ -10,17 +10,21 @@ Lab outcomes such as still_crashes / timeout / compile_fail are not exit 1.
 from __future__ import annotations
 
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated
 
 import typer
 from pydantic import ValidationError
 
 from looprepair.cli.adapters import (
+    DEFAULT_CONTAINER,
     KNOWN_REPAIRS,
+    LabBuildContext,
     RepairBuildContext,
+    lab_reads_container_paths,
     preflight_repair,
     resolve_lab,
+    resolve_lab_factory,
     resolve_model_name,
     resolve_repair,
 )
@@ -34,7 +38,7 @@ from looprepair.contracts.ids import assert_artifact_id
 from looprepair.contracts.models import RunReport, Scenario, ValidateOutcome
 from looprepair.control.artifacts import ArtifactStore, compute_source_hash
 from looprepair.control.config import Settings
-from looprepair.control.errors import ConfigError
+from looprepair.control.errors import ArtifactError, ConfigError
 from looprepair.control.orchestrator import Orchestrator
 from looprepair.lab.base import LabAdapter
 from looprepair.repair.base import RepairAdapter
@@ -53,7 +57,10 @@ def _resolve_source_hash(
     if source_hash:
         return source_hash
     if source_paths:
-        return compute_source_hash(source_paths)
+        try:
+            return compute_source_hash(source_paths)
+        except OSError as exc:
+            raise ConfigError(f"cannot read source path: {exc}") from exc
     return None
 
 
@@ -83,15 +90,42 @@ def _build_settings(
         raise typer.Exit(code=2) from exc
 
 
-def _echo_report(report: RunReport) -> None:
+def _check_bug_json(lab: str, bug_json: Path) -> str | None:
+    """Return an error message when ``bug_json`` is unusable for ``lab``, else None.
+
+    Container labs read bug.json inside the container, so the host cannot check
+    existence; require an absolute POSIX path instead.
+    """
+    if lab_reads_container_paths(lab):
+        if not PurePosixPath(bug_json.as_posix()).is_absolute():
+            return f"--lab {lab} needs an absolute container path for bug_json: {bug_json}"
+        return None
+    if not bug_json.is_file():
+        return f"bug_json not found: {bug_json}"
+    return None
+
+
+def _check_repair_input(repair_input: Path | None) -> str | None:
+    if repair_input is not None and not repair_input.is_file():
+        return f"repair_input not found: {repair_input}"
+    return None
+
+
+def _run_id_salt(lab: str, bug_json: Path) -> str:
+    # Container paths are not host paths; resolving them would depend on the host cwd/OS.
+    return bug_json.as_posix() if lab_reads_container_paths(lab) else str(bug_json.resolve())
+
+
+def _echo_report(report: RunReport, *, lab: str) -> None:
     llm = (
         str(report.llm_calls)
         if "llm_calls" in report.model_fields_set
         else "unmeasured"
     )
+    validation = " validation=synthetic" if lab.strip().lower() == "fake" else ""
     typer.echo(
         f"run_id={report.run_id} final_outcome={report.final_outcome} "
-        f"plausible={report.plausible} llm_calls={llm}"
+        f"plausible={report.plausible} llm_calls={llm}{validation}"
     )
     for err in report.errors:
         typer.echo(f"error: {err}", err=True)
@@ -99,6 +133,11 @@ def _echo_report(report: RunReport) -> None:
 
 def _report_failed(report: RunReport) -> bool:
     return bool(report.errors) or report.final_outcome == ValidateOutcome.ERROR
+
+
+def _echo_batch_summary(*, total: int, ok: int, errored: int) -> None:
+    unprocessed = total - ok - errored
+    typer.echo(f"batch summary: ok={ok} error={errored} unprocessed={unprocessed}")
 
 
 def _run_scenario(
@@ -113,7 +152,6 @@ def _run_scenario(
     run_id: str,
     resume: bool | None,
     source_hash: str | None,
-    source_paths: list[Path],
 ) -> RunReport:
     try:
         scenario = Scenario(
@@ -140,11 +178,11 @@ def _run_scenario(
         ArtifactStore(settings.runs_dir),
         settings,
     )
-    return orch.run(
-        scenario,
-        source_hash=_resolve_source_hash(source_hash, source_paths),
-        resume=resume,
-    )
+    try:
+        return orch.run(scenario, source_hash=source_hash, resume=resume)
+    except (ArtifactError, OSError) as exc:
+        typer.echo(f"run_id={scenario.run_id} infrastructure error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
 
 def _repair_context(
@@ -156,6 +194,7 @@ def _repair_context(
     ledger: Path | None,
     lab: str,
     allow_fake_lab: bool,
+    repair_input: Path | None = None,
 ) -> RepairBuildContext:
     return RepairBuildContext(
         settings=settings,
@@ -165,6 +204,7 @@ def _repair_context(
         ledger_path=ledger,
         lab_name=lab,
         allow_fake_lab=allow_fake_lab,
+        repair_input=repair_input,
     )
 
 
@@ -177,6 +217,8 @@ def _prepare_batch_rows(
     lab: str,
     ledger: Path | None,
     allow_fake_lab: bool,
+    source_hash: str | None,
+    source_paths: list[Path],
 ) -> list[BatchRow]:
     """Isolate and validate every row before any orchestrator run."""
     prepared: list[BatchRow] = []
@@ -207,8 +249,11 @@ def _prepare_batch_rows(
         except ValueError as exc:
             typer.echo(f"batch row {index}: {exc}", err=True)
             raise typer.Exit(code=2) from exc
-        if not isolated.bug_json.is_file():
-            typer.echo(f"bug_json not found: {isolated.bug_json}", err=True)
+        problem = _check_bug_json(lab, isolated.bug_json) or _check_repair_input(
+            isolated.repair_input
+        )
+        if problem:
+            typer.echo(f"batch row {index}: {problem}", err=True)
             raise typer.Exit(code=2)
         try:
             Scenario(
@@ -228,7 +273,11 @@ def _prepare_batch_rows(
                     ledger=ledger,
                     lab=lab,
                     allow_fake_lab=allow_fake_lab,
+                    repair_input=isolated.repair_input,
                 ),
+            )
+            resolved_hash = _resolve_source_hash(
+                isolated.source_hash or source_hash, isolated.source_paths or source_paths
             )
         except (ValidationError, ConfigError) as exc:
             typer.echo(f"batch row {index}: {exc}", err=True)
@@ -249,7 +298,7 @@ def _prepare_batch_rows(
             raise typer.Exit(code=2)
         seen_run_ids.add(isolated.run_id)
         seen_work_dirs.add(work_key)
-        prepared.append(isolated)
+        prepared.append(isolated.model_copy(update={"source_hash": resolved_hash}))
     return prepared
 
 
@@ -258,7 +307,11 @@ def repair_cmd(
     project: Annotated[str, typer.Option("--project")],
     vul_id: Annotated[str, typer.Option("--vul-id")],
     bug_json: Annotated[
-        Path, typer.Option("--bug-json", exists=True, dir_okay=False)
+        Path,
+        typer.Option(
+            "--bug-json",
+            help="Host path; with --lab docker, the bug.json path inside the container.",
+        ),
     ],
     work_dir: Annotated[Path, typer.Option("--work-dir")],
     runs_dir: Annotated[Path | None, typer.Option("--runs-dir")] = None,
@@ -277,15 +330,32 @@ def repair_cmd(
     max_attempts: Annotated[int | None, typer.Option("--max-attempts")] = None,
     ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
     allow_fake_lab: Annotated[bool, typer.Option("--allow-fake-lab")] = False,
+    repair_input: Annotated[
+        Path | None,
+        typer.Option(
+            "--repair-input",
+            exists=True,
+            dir_okay=False,
+            help="Host JSON with the approved function (defaults to --bug-json).",
+        ),
+    ] = None,
+    container: Annotated[
+        str, typer.Option("--container", help="Docker container for --lab docker.")
+    ] = DEFAULT_CONTAINER,
 ) -> None:
     """Run one scenario through the control-plane orchestrator."""
     if source_path is None:
         source_path = []
     try:
+        resolve_lab_factory(lab)
         resolved_model = resolve_model_name(repair_name, model_name)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
+    problem = _check_bug_json(lab, bug_json)
+    if problem:
+        typer.echo(problem, err=True)
+        raise typer.Exit(code=2)
     settings = _build_settings(
         runs_dir=runs_dir,
         model_name=resolved_model,
@@ -300,10 +370,12 @@ def repair_cmd(
         ledger=ledger,
         lab=lab,
         allow_fake_lab=allow_fake_lab,
+        repair_input=repair_input,
     )
     try:
-        lab_adapter = resolve_lab(lab)
+        resolved_hash = _resolve_source_hash(source_hash, source_path)
         repair_adapter = resolve_repair(repair_name, ctx)
+        lab_adapter = resolve_lab(lab, LabBuildContext(settings=settings, container=container))
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
@@ -312,7 +384,7 @@ def repair_cmd(
         project=project,
         vul_id=vul_id,
         fingerprint=settings.config_fingerprint(),
-        salt=str(bug_json.resolve()),
+        salt=_run_id_salt(lab, bug_json),
     )
     report = _run_scenario(
         lab_adapter,
@@ -324,10 +396,9 @@ def repair_cmd(
         work_dir=work_dir,
         run_id=resolved_run_id,
         resume=resume,
-        source_hash=source_hash,
-        source_paths=source_path,
+        source_hash=resolved_hash,
     )
-    _echo_report(report)
+    _echo_report(report, lab=lab)
     if _report_failed(report):
         raise typer.Exit(code=1)
 
@@ -353,12 +424,19 @@ def batch_cmd(
     max_attempts: Annotated[int | None, typer.Option("--max-attempts")] = None,
     ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
     allow_fake_lab: Annotated[bool, typer.Option("--allow-fake-lab")] = False,
+    container: Annotated[
+        str, typer.Option("--container", help="Docker container for --lab docker.")
+    ] = DEFAULT_CONTAINER,
 ) -> None:
-    """Run scenarios from a JSONL batch file sequentially."""
+    """Run scenarios from a JSONL batch file sequentially.
+
+    With ``--lab docker`` each row's ``bug_json`` is a container path and mock/openai
+    rows need a host ``repair_input`` path.
+    """
     if source_path is None:
         source_path = []
     try:
-        resolve_lab(lab)
+        lab_factory = resolve_lab_factory(lab)
         if repair_name.strip().lower() not in KNOWN_REPAIRS:
             resolve_repair(repair_name)
         resolved_model = resolve_model_name(repair_name, model_name)
@@ -379,12 +457,6 @@ def batch_cmd(
         max_attempts=max_attempts,
     )
 
-    try:
-        batch_root.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        typer.echo(f"cannot create batch-root {batch_root}: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-
     prepared = _prepare_batch_rows(
         rows,
         batch_root,
@@ -393,13 +465,19 @@ def batch_cmd(
         lab=lab,
         ledger=ledger,
         allow_fake_lab=allow_fake_lab,
+        source_hash=source_hash,
+        source_paths=source_path,
     )
+    try:
+        batch_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        typer.echo(f"cannot create batch-root {batch_root}: {exc}", err=True)
+        _echo_batch_summary(total=len(prepared), ok=0, errored=0)
+        raise typer.Exit(code=2) from exc
 
     ok = 0
     errored = 0
     for isolated in prepared:
-        row_hash = isolated.source_hash if isolated.source_hash else source_hash
-        row_paths = isolated.source_paths if isolated.source_paths else source_path
         try:
             repair_adapter = resolve_repair(
                 repair_name,
@@ -411,36 +489,42 @@ def batch_cmd(
                     ledger=ledger,
                     lab=lab,
                     allow_fake_lab=allow_fake_lab,
+                    repair_input=isolated.repair_input,
                 ),
             )
+            # Fresh adapters per row so mutable fake/stateful backends cannot leak.
+            lab_adapter = lab_factory(LabBuildContext(settings=settings, container=container))
         except ConfigError as exc:
             typer.echo(str(exc), err=True)
+            _echo_batch_summary(total=len(prepared), ok=ok, errored=errored + 1)
             raise typer.Exit(code=2) from exc
-        # Fresh adapters per row so mutable fake/stateful backends cannot leak.
-        report = _run_scenario(
-            resolve_lab(lab),
-            repair_adapter,
-            settings,
-            project=isolated.project,
-            vul_id=isolated.vul_id,
-            bug_json=isolated.bug_json,
-            work_dir=isolated.work_dir,  # type: ignore[arg-type]
-            run_id=isolated.run_id or deterministic_run_id(
+        try:
+            report = _run_scenario(
+                lab_adapter,
+                repair_adapter,
+                settings,
                 project=isolated.project,
                 vul_id=isolated.vul_id,
-                fingerprint=settings.config_fingerprint(),
-                salt=str(isolated.bug_json.resolve()),
-            ),
-            resume=resume,
-            source_hash=row_hash,
-            source_paths=row_paths,
-        )
-        _echo_report(report)
+                bug_json=isolated.bug_json,
+                work_dir=isolated.work_dir,  # type: ignore[arg-type]
+                run_id=isolated.run_id or deterministic_run_id(
+                    project=isolated.project,
+                    vul_id=isolated.vul_id,
+                    fingerprint=settings.config_fingerprint(),
+                    salt=_run_id_salt(lab, isolated.bug_json),
+                ),
+                resume=resume,
+                source_hash=isolated.source_hash,
+            )
+        except typer.Exit:
+            _echo_batch_summary(total=len(prepared), ok=ok, errored=errored + 1)
+            raise
+        _echo_report(report, lab=lab)
         if _report_failed(report):
             errored += 1
         else:
             ok += 1
-    typer.echo(f"batch summary: ok={ok} error={errored}")
+    _echo_batch_summary(total=len(prepared), ok=ok, errored=errored)
     if errored:
         raise typer.Exit(code=1)
 

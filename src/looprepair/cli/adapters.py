@@ -3,10 +3,17 @@
 ``fake`` stays registered for CI-safe smoke (no Docker / LLM). Production
 repair backends from the merged repair engine are also registered:
 
-- ``mock`` — ``RepairEngine`` + ``MockProvider``; approved input from ``bug_json``
+- ``mock`` — ``RepairEngine`` + ``MockProvider``; approved input from ``--repair-input``
+  (defaults to ``bug_json``)
 - ``openai`` — ``RepairEngine`` + ``OpenAIProvider`` + experiment ``Budget`` ledger
 
-``docker`` lab is still unknown until a concrete ``LabAdapter`` lands (#8).
+Labs:
+
+- ``fake`` — in-process ``FakeLab`` (CI-safe, no Docker)
+- ``docker`` — ``DockerLab`` + ``ValidationEngine`` over ``DockerRunner`` against the
+  running LoopRepair container. ``Scenario.bug_json`` is a CONTAINER path for this lab;
+  mock/openai repair then reads its approved function from a host ``--repair-input``.
+
 Unknown names raise ``ConfigError``; never silently fall back to ``fake``.
 """
 
@@ -26,6 +33,7 @@ from looprepair.control.config import Settings
 from looprepair.control.errors import ConfigError
 from looprepair.control.fakes import FakeLab, FakeRepair
 from looprepair.lab.base import LabAdapter
+from looprepair.lab.docker_lab import DockerLab
 from looprepair.platform.experiment_budget import (
     PHASE1_LIMIT_MICRODOLLARS,
     Budget,
@@ -36,8 +44,32 @@ from looprepair.repair.base import RepairAdapter
 from looprepair.repair.engine import EngineSettings, RepairEngine, RepairInput
 from looprepair.repair.openai_provider import OpenAIProvider, OpenAISettings
 from looprepair.repair.provider import MODEL_SNAPSHOT, MockProvider, RepairError
+from looprepair.validation import DockerRunner, ValidationEngine
 
-LabFactory = Callable[[], LabAdapter]
+DEFAULT_CONTAINER = "LoopRepair"
+
+# Labs whose Scenario.bug_json lives inside the container, not on the host.
+CONTAINER_PATH_LABS = frozenset({"docker"})
+
+
+@dataclass(frozen=True)
+class LabBuildContext:
+    """Inputs required to construct a lab adapter for one control-plane process."""
+
+    settings: Settings
+    container: str = DEFAULT_CONTAINER
+
+
+LabFactory = Callable[[LabBuildContext], LabAdapter]
+
+
+def normalize_lab_name(name: str) -> str:
+    return name.strip().lower()
+
+
+def lab_reads_container_paths(lab_name: str) -> bool:
+    """True when ``--bug-json`` is a path inside the lab container."""
+    return normalize_lab_name(lab_name) in CONTAINER_PATH_LABS
 
 
 @dataclass(frozen=True)
@@ -51,6 +83,12 @@ class RepairBuildContext:
     ledger_path: Path | None = None
     lab_name: str = "fake"
     allow_fake_lab: bool = False
+    repair_input: Path | None = None
+
+    @property
+    def repair_input_path(self) -> Path:
+        """Host file holding the approved function (defaults to ``bug_json``)."""
+        return self.repair_input if self.repair_input is not None else self.bug_json
 
 
 RepairFactory = Callable[[RepairBuildContext], RepairAdapter]
@@ -97,8 +135,10 @@ def _load_bug_document(bug_json: Path) -> dict:
         raise ConfigError(f"bug_json not found: {bug_json}")
     try:
         payload = json.loads(bug_json.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise ConfigError(f"bug_json is not valid JSON: {bug_json}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"bug_json is not valid UTF-8 JSON: {bug_json}") from exc
+    except OSError as exc:
+        raise ConfigError(f"cannot read bug_json {bug_json}: {exc}") from exc
     if not isinstance(payload, dict):
         raise ConfigError(f"bug_json must be a JSON object: {bug_json}")
     return payload
@@ -148,7 +188,12 @@ def _mock_response_from_bug(bug_json: Path) -> str:
 
 
 def _require_pairing(ctx: RepairBuildContext, repair_key: str) -> None:
-    lab = ctx.lab_name.strip().lower()
+    lab = normalize_lab_name(ctx.lab_name)
+    if repair_key != "fake" and lab_reads_container_paths(lab) and ctx.repair_input is None:
+        raise ConfigError(
+            f"--lab {lab} reads --bug-json inside the container; pass --repair-input "
+            f"with a host file holding the approved function for --repair {repair_key}"
+        )
     if repair_key == "openai" and lab == "fake" and not ctx.allow_fake_lab:
         raise ConfigError(
             "openai repair with --lab fake stamps ACCEPT without real validation; "
@@ -167,8 +212,8 @@ def _build_mock(ctx: RepairBuildContext) -> RepairAdapter:
     _require_pairing(ctx, "mock")
     return RepairEngine(
         EngineSettings(max_attempts=ctx.settings.max_attempts),
-        MockProvider(_mock_response_from_bug(ctx.bug_json)),
-        _approved_lookup(ctx.bug_json, ctx.project, ctx.vul_id),
+        MockProvider(_mock_response_from_bug(ctx.repair_input_path)),
+        _approved_lookup(ctx.repair_input_path, ctx.project, ctx.vul_id),
     )
 
 
@@ -209,16 +254,38 @@ def _build_openai(ctx: RepairBuildContext) -> RepairAdapter:
             f"openai provider unavailable: {exc.category.name}"
         ) from exc
     # Ensure approved input + path exist before any paid dispatch.
-    _approved_lookup(ctx.bug_json, ctx.project, ctx.vul_id)
+    lookup = _approved_lookup(ctx.repair_input_path, ctx.project, ctx.vul_id)
     return RepairEngine(
         EngineSettings(max_attempts=ctx.settings.max_attempts),
         provider,
-        _approved_lookup(ctx.bug_json, ctx.project, ctx.vul_id),
+        lookup,
     )
 
 
+def _build_fake_lab(ctx: LabBuildContext) -> LabAdapter:
+    return FakeLab()
+
+
+def _build_docker_lab(ctx: LabBuildContext) -> LabAdapter:
+    """DockerLab with PR #4 validation sharing one runner and the run's artifact root.
+
+    Constructing it does not touch Docker; the first rebuild/analyze/validate does.
+    """
+    container = ctx.container.strip()
+    if not container:
+        raise ConfigError("--container must name the running LoopRepair container")
+    runner = DockerRunner(container=container)
+    validator = ValidationEngine(
+        runner,
+        runs_root=str(ctx.settings.runs_dir),
+        config_fingerprint=ctx.settings.config_fingerprint(),
+    )
+    return DockerLab(runner, validator=validator)
+
+
 KNOWN_LABS: dict[str, LabFactory] = {
-    "fake": FakeLab,
+    "fake": _build_fake_lab,
+    "docker": _build_docker_lab,
 }
 KNOWN_REPAIRS: dict[str, RepairFactory] = {
     "fake": _build_fake,
@@ -227,13 +294,23 @@ KNOWN_REPAIRS: dict[str, RepairFactory] = {
 }
 
 
-def resolve_lab(name: str) -> LabAdapter:
-    key = name.strip().lower()
+def resolve_lab_factory(name: str) -> LabFactory:
+    """Resolve a lab selection without constructing an adapter."""
+    key = normalize_lab_name(name)
     factory = KNOWN_LABS.get(key)
     if factory is None:
         known = ", ".join(sorted(KNOWN_LABS)) or "(none)"
         raise ConfigError(f"unknown lab adapter {name!r}; known: {known}")
-    return factory()
+    return factory
+
+
+def resolve_lab(name: str, ctx: LabBuildContext | None = None) -> LabAdapter:
+    factory = resolve_lab_factory(name)
+    if ctx is None:
+        if normalize_lab_name(name) == "fake":
+            return FakeLab()
+        raise ConfigError(f"lab adapter {name!r} requires build context (settings)")
+    return factory(ctx)
 
 
 def resolve_repair(name: str, ctx: RepairBuildContext | None = None) -> RepairAdapter:
@@ -258,9 +335,9 @@ def preflight_repair(name: str, ctx: RepairBuildContext) -> None:
     _require_pairing(ctx, key)
     if key == "fake":
         return
-    load_repair_input(ctx.bug_json)
+    load_repair_input(ctx.repair_input_path)
     if key == "mock":
-        _mock_response_from_bug(ctx.bug_json)
+        _mock_response_from_bug(ctx.repair_input_path)
         return
     if ctx.ledger_path is None:
         raise ConfigError("openai repair requires --ledger (SQLite budget path)")

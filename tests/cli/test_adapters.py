@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from looprepair.cli.adapters import (
+    LabBuildContext,
     RepairBuildContext,
     load_repair_input,
     preflight_repair,
@@ -14,8 +15,12 @@ from looprepair.cli.adapters import (
 from looprepair.control.config import Settings
 from looprepair.control.errors import ConfigError
 from looprepair.control.fakes import FakeLab, FakeRepair
+from looprepair.lab.docker_lab import DockerLab
 from looprepair.repair.engine import RepairEngine
 from looprepair.repair.provider import MODEL_SNAPSHOT
+from looprepair.validation import DockerRunner, ValidationEngine
+
+CONTAINER_BUG = Path("/data/vulnloc/libtiff/CVE-2016-3186/bug.json")
 
 
 def _ctx(tmp_path: Path, bug: Path, **kwargs: object) -> RepairBuildContext:
@@ -53,8 +58,67 @@ def test_resolve_fake_lab_and_repair() -> None:
 
 
 def test_unknown_lab_fails_loud() -> None:
-    with pytest.raises(ConfigError, match="lab adapter"):
+    with pytest.raises(ConfigError, match="unknown lab adapter"):
+        resolve_lab("not-a-backend")
+
+
+def test_docker_lab_requires_build_context() -> None:
+    with pytest.raises(ConfigError, match="requires build context"):
         resolve_lab("docker")
+
+
+def test_docker_lab_wires_validation_to_run_settings(tmp_path: Path) -> None:
+    settings = Settings(runs_dir=tmp_path / "runs", model_name="mock")
+    lab = resolve_lab(" Docker ", LabBuildContext(settings=settings, container="lr-test"))
+    assert isinstance(lab, DockerLab)
+    assert isinstance(lab.runner, DockerRunner)
+    assert lab.runner.container == "lr-test"
+    assert isinstance(lab.validator, ValidationEngine)
+    # Same runner, same artifact root as ArtifactStore, same cache/baseline fingerprint.
+    assert lab.validator.runner is lab.runner
+    assert lab.validator.store.root == tmp_path / "runs"
+    assert lab.validator.config_fingerprint == settings.config_fingerprint()
+
+
+def test_docker_lab_rejects_blank_container(tmp_path: Path) -> None:
+    settings = Settings(runs_dir=tmp_path / "runs")
+    with pytest.raises(ConfigError, match="--container"):
+        resolve_lab("docker", LabBuildContext(settings=settings, container="  "))
+
+
+def test_fake_lab_ignores_build_context(tmp_path: Path) -> None:
+    lab = resolve_lab("fake", LabBuildContext(settings=Settings(runs_dir=tmp_path)))
+    assert isinstance(lab, FakeLab)
+
+
+@pytest.mark.parametrize("repair", ["mock", "openai"])
+def test_docker_lab_needs_host_repair_input(tmp_path: Path, repair: str) -> None:
+    ctx = _ctx(tmp_path, CONTAINER_BUG, lab_name="docker", ledger_path=None)
+    with pytest.raises(ConfigError, match="--repair-input"):
+        preflight_repair(repair, ctx)
+
+
+def test_docker_lab_mock_repair_reads_repair_input(tmp_path: Path) -> None:
+    approved = tmp_path / "approved.json"
+    _write_repair_bug(approved)
+    ctx = _ctx(tmp_path, CONTAINER_BUG, lab_name="docker", repair_input=approved)
+    preflight_repair("mock", ctx)
+    assert isinstance(resolve_repair("mock", ctx), RepairEngine)
+
+
+def test_docker_lab_fake_repair_needs_no_repair_input(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path, CONTAINER_BUG, lab_name="docker")
+    preflight_repair("fake", ctx)
+    assert isinstance(resolve_repair("fake", ctx), FakeRepair)
+
+
+def test_repair_input_overrides_bug_json_on_host(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    approved = tmp_path / "approved.json"
+    _write_repair_bug(approved)
+    ctx = _ctx(tmp_path, bug, repair_input=approved)
+    assert isinstance(resolve_repair("mock", ctx), RepairEngine)
 
 
 def test_unknown_repair_fails_loud() -> None:

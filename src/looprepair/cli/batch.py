@@ -11,6 +11,7 @@ class BatchRow(BaseModel):
     project: str
     vul_id: str
     bug_json: Path
+    repair_input: Path | None = None
     work_dir: Path | None = None
     run_id: str | None = None
     source_hash: str | None = None
@@ -20,7 +21,7 @@ class BatchRow(BaseModel):
 def load_batch_rows(path: Path) -> list[BatchRow]:
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ValueError(f"cannot read batch file {path}: {exc}") from exc
     rows: list[BatchRow] = []
     for line_no, line in enumerate(text.splitlines(), start=1):

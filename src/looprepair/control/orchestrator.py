@@ -159,6 +159,13 @@ class Orchestrator:
         ledger_count = self.store.count_llm_attempts(p, v, r)
         if path.is_file():
             prev = self.store.load_report(p, v, r)
+            if (
+                prev.config_fingerprint is not None
+                and prev.config_fingerprint != report.config_fingerprint
+            ):
+                raise ArtifactError(
+                    "resume configuration differs from the saved report; use a new run_id"
+                )
             if "llm_calls" in prev.model_fields_set:
                 attested = prev.llm_calls
             if "wall_clock_seconds" in prev.model_fields_set:
