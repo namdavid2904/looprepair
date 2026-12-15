@@ -10,7 +10,12 @@ from typing import Annotated
 import typer
 from pydantic import ValidationError
 
-from looprepair.cli.adapters import resolve_lab, resolve_repair
+from looprepair.cli.adapters import (
+    KNOWN_REPAIRS,
+    RepairBuildContext,
+    resolve_lab,
+    resolve_repair,
+)
 from looprepair.cli.batch import BatchRow, assign_row_isolation, load_batch_rows
 from looprepair.contracts.models import RunReport, Scenario, ValidateOutcome
 from looprepair.control.artifacts import ArtifactStore, compute_source_hash
@@ -172,23 +177,32 @@ def repair_cmd(
     model_name: Annotated[str | None, typer.Option("--model-name")] = None,
     experiment_id: Annotated[str | None, typer.Option("--experiment-id")] = None,
     max_attempts: Annotated[int | None, typer.Option("--max-attempts")] = None,
+    ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
 ) -> None:
     """Run one scenario through the control-plane orchestrator."""
     if source_path is None:
         source_path = []
-    try:
-        lab_adapter = resolve_lab(lab)
-        repair_adapter = resolve_repair(repair_name)
-    except ConfigError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(code=2) from exc
-
     settings = _build_settings(
         runs_dir=runs_dir,
         model_name=model_name,
         experiment_id=experiment_id,
         max_attempts=max_attempts,
     )
+    try:
+        lab_adapter = resolve_lab(lab)
+        repair_adapter = resolve_repair(
+            repair_name,
+            RepairBuildContext(
+                settings=settings,
+                project=project,
+                vul_id=vul_id,
+                bug_json=bug_json,
+                ledger_path=ledger,
+            ),
+        )
+    except ConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
 
     report = _run_scenario(
         lab_adapter,
@@ -225,13 +239,15 @@ def batch_cmd(
     model_name: Annotated[str | None, typer.Option("--model-name")] = None,
     experiment_id: Annotated[str | None, typer.Option("--experiment-id")] = None,
     max_attempts: Annotated[int | None, typer.Option("--max-attempts")] = None,
+    ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
 ) -> None:
     """Run scenarios from a JSONL batch file sequentially."""
     if source_path is None:
         source_path = []
     try:
         resolve_lab(lab)
-        resolve_repair(repair_name)
+        if repair_name.strip().lower() not in KNOWN_REPAIRS:
+            resolve_repair(repair_name)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
@@ -255,10 +271,24 @@ def batch_cmd(
     for isolated in prepared:
         row_hash = isolated.source_hash if isolated.source_hash else source_hash
         row_paths = isolated.source_paths if isolated.source_paths else source_path
+        try:
+            repair_adapter = resolve_repair(
+                repair_name,
+                RepairBuildContext(
+                    settings=settings,
+                    project=isolated.project,
+                    vul_id=isolated.vul_id,
+                    bug_json=isolated.bug_json,
+                    ledger_path=ledger,
+                ),
+            )
+        except ConfigError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
         # Fresh adapters per row so mutable fake/stateful backends cannot leak.
         report = _run_scenario(
             resolve_lab(lab),
-            resolve_repair(repair_name),
+            repair_adapter,
             settings,
             project=isolated.project,
             vul_id=isolated.vul_id,

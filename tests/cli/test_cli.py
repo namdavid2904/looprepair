@@ -74,6 +74,54 @@ def test_repair_runs_with_fakes(tmp_path: Path) -> None:
     assert (tmp_path / "runs" / "libtiff" / "CVE-2016-3186" / "run-1" / "report.json").is_file()
 
 
+def test_repair_runs_with_mock_engine(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text(
+        json.dumps(
+            {
+                "source": "int total(int a, int b) { return a - b; }",
+                "expected_behavior": "Return the sum of the two operands.",
+                "first_line": 1,
+                "source_file": "src/total.c",
+                "patched_function": "int total(int a, int b) { return a + b; }",
+            }
+        ),
+        encoding="utf-8",
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    result = runner.invoke(
+        app,
+        [
+            "repair",
+            "--project",
+            "example",
+            "--vul-id",
+            "sum-regression",
+            "--bug-json",
+            str(bug),
+            "--work-dir",
+            str(work),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--run-id",
+            "run-mock-1",
+            "--source-hash",
+            "src1",
+            "--no-resume",
+            "--lab",
+            "fake",
+            "--repair",
+            "mock",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "run-mock-1" in result.output
+    assert "final_outcome=accept" in result.output
+    report = tmp_path / "runs" / "example" / "sum-regression" / "run-mock-1" / "report.json"
+    assert report.is_file()
+
+
 def test_no_resume_reanalyzes_even_if_cache_present(tmp_path: Path) -> None:
     bug = tmp_path / "bug.json"
     bug.write_text("{}", encoding="utf-8")

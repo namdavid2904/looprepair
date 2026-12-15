@@ -1,28 +1,184 @@
 """Named lab/repair adapter registry for the CLI.
 
-Registers only ``fake`` for CI-safe smoke. Production names (``docker``,
-``openai`` / ``RepairEngine``) stay unregistered until their factories can be
-built without silent fallback: lab image + approved-input map + budget ledger
-for repair. Unknown names raise ``ConfigError``; the flag surface stays stable.
+``fake`` stays registered for CI-safe smoke (no Docker / LLM). Production
+repair backends from the merged repair engine are also registered:
+
+- ``mock`` — ``RepairEngine`` + ``MockProvider``; approved input from ``bug_json``
+- ``openai`` — ``RepairEngine`` + ``OpenAIProvider`` + experiment ``Budget`` ledger
+
+``docker`` lab is still unknown until a concrete ``LabAdapter`` lands (#8).
+Unknown names raise ``ConfigError``; never silently fall back to ``fake``.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
 
+from pydantic import ValidationError
+
+from looprepair.control.config import Settings
 from looprepair.control.errors import ConfigError
 from looprepair.control.fakes import FakeLab, FakeRepair
 from looprepair.lab.base import LabAdapter
+from looprepair.platform.experiment_budget import (
+    PHASE1_LIMIT_MICRODOLLARS,
+    Budget,
+    Rates,
+)
+from looprepair.platform.experiments import ModelSettings
 from looprepair.repair.base import RepairAdapter
+from looprepair.repair.engine import EngineSettings, RepairEngine, RepairInput
+from looprepair.repair.openai_provider import OpenAIProvider, OpenAISettings
+from looprepair.repair.provider import MODEL_SNAPSHOT, MockProvider, RepairError
 
 LabFactory = Callable[[], LabAdapter]
-RepairFactory = Callable[[], RepairAdapter]
+
+
+@dataclass(frozen=True)
+class RepairBuildContext:
+    """Per-scenario inputs required to construct a real repair adapter."""
+
+    settings: Settings
+    project: str
+    vul_id: str
+    bug_json: Path
+    ledger_path: Path | None = None
+
+
+RepairFactory = Callable[[RepairBuildContext], RepairAdapter]
+
+# Phase-1 Standard rates attested in docs/REPAIR_ENGINE.md (2026-12-13 probe).
+_PHASE1_RATES = Rates(
+    provider="openai",
+    model=MODEL_SNAPSHOT,
+    input_per_million=Decimal("0.15"),
+    output_per_million=Decimal("0.60"),
+    verified_on=date(2026, 12, 13),
+    valid_through=date(2027, 1, 14),
+    source="https://developers.openai.com/api/docs/pricing",
+)
+
+
+def _load_bug_document(bug_json: Path) -> dict:
+    if not bug_json.is_file():
+        raise ConfigError(f"bug_json not found: {bug_json}")
+    try:
+        payload = json.loads(bug_json.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"bug_json is not valid JSON: {bug_json}") from exc
+    if not isinstance(payload, dict):
+        raise ConfigError(f"bug_json must be a JSON object: {bug_json}")
+    return payload
+
+
+def load_repair_input(bug_json: Path) -> RepairInput:
+    """Load approved function text from bug_json (top-level or repair_input)."""
+    payload = _load_bug_document(bug_json)
+    raw = payload.get("repair_input", payload)
+    if not isinstance(raw, dict):
+        raise ConfigError(f"repair_input must be an object in {bug_json}")
+    try:
+        return RepairInput.model_validate(
+            {
+                key: raw[key]
+                for key in ("source", "expected_behavior", "first_line", "source_file")
+                if key in raw
+            }
+        )
+    except ValidationError as exc:
+        raise ConfigError(f"invalid repair input in {bug_json}: {exc}") from exc
+
+
+def _approved_lookup(
+    bug_json: Path, project: str, vul_id: str
+) -> Callable[[str, str], RepairInput | None]:
+    approved = load_repair_input(bug_json)
+
+    def lookup(p: str, case_id: str) -> RepairInput | None:
+        if (p, case_id) != (project, vul_id):
+            return None
+        return approved
+
+    return lookup
+
+
+def _mock_response_from_bug(bug_json: Path) -> str:
+    payload = _load_bug_document(bug_json)
+    if isinstance(payload.get("mock_response"), str) and payload["mock_response"].strip():
+        return payload["mock_response"]
+    patched = payload.get("patched_function")
+    if isinstance(patched, str) and patched.strip():
+        return json.dumps({"patched_function": patched}, ensure_ascii=True)
+    raise ConfigError(
+        f"mock repair requires mock_response or patched_function in {bug_json}"
+    )
+
+
+def _build_fake(_ctx: RepairBuildContext) -> RepairAdapter:
+    return FakeRepair()
+
+
+def _build_mock(ctx: RepairBuildContext) -> RepairAdapter:
+    return RepairEngine(
+        EngineSettings(max_attempts=ctx.settings.max_attempts),
+        MockProvider(_mock_response_from_bug(ctx.bug_json)),
+        _approved_lookup(ctx.bug_json, ctx.project, ctx.vul_id),
+    )
+
+
+def _build_openai(ctx: RepairBuildContext) -> RepairAdapter:
+    if ctx.ledger_path is None:
+        raise ConfigError("openai repair requires --ledger (SQLite budget path)")
+    openai_settings = OpenAISettings()
+    if ctx.settings.model_name and ctx.settings.model_name != openai_settings.model:
+        raise ConfigError(
+            f"--model-name {ctx.settings.model_name!r} must match "
+            f"OpenAI snapshot {openai_settings.model!r}"
+        )
+    model_settings = ModelSettings(
+        provider=openai_settings.provider,
+        model=openai_settings.model,
+        temperature=openai_settings.temperature,
+        top_p=openai_settings.top_p,
+        max_output_tokens=openai_settings.max_output_tokens,
+        request_timeout_seconds=openai_settings.request_timeout_seconds,
+        max_retries=openai_settings.max_retries,
+    )
+    ctx.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        ledger = Budget(
+            ctx.ledger_path,
+            model_settings,
+            _PHASE1_RATES,
+            PHASE1_LIMIT_MICRODOLLARS,
+        )
+    except ValueError as exc:
+        raise ConfigError(f"budget ledger rejected: {exc}") from exc
+    try:
+        provider = OpenAIProvider(openai_settings, ledger)
+    except RepairError as exc:
+        raise ConfigError(
+            f"openai provider unavailable: {exc.category.name}"
+        ) from exc
+    return RepairEngine(
+        EngineSettings(max_attempts=ctx.settings.max_attempts),
+        provider,
+        _approved_lookup(ctx.bug_json, ctx.project, ctx.vul_id),
+    )
+
 
 KNOWN_LABS: dict[str, LabFactory] = {
     "fake": FakeLab,
 }
 KNOWN_REPAIRS: dict[str, RepairFactory] = {
-    "fake": FakeRepair,
+    "fake": _build_fake,
+    "mock": _build_mock,
+    "openai": _build_openai,
 }
 
 
@@ -35,10 +191,14 @@ def resolve_lab(name: str) -> LabAdapter:
     return factory()
 
 
-def resolve_repair(name: str) -> RepairAdapter:
+def resolve_repair(name: str, ctx: RepairBuildContext | None = None) -> RepairAdapter:
     key = name.strip().lower()
     factory = KNOWN_REPAIRS.get(key)
     if factory is None:
         known = ", ".join(sorted(KNOWN_REPAIRS)) or "(none)"
         raise ConfigError(f"unknown repair adapter {name!r}; known: {known}")
-    return factory()
+    if key == "fake":
+        return FakeRepair()
+    if ctx is None:
+        raise ConfigError(f"repair adapter {name!r} requires scenario build context")
+    return factory(ctx)
