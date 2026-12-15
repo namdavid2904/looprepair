@@ -3,7 +3,13 @@
 from looprepair.repair.base import RepairAdapter
 from looprepair.repair.engine import EngineSettings, Features, RepairEngine, RepairInput
 from looprepair.repair.openai_provider import Accounting, OpenAIProvider, OpenAISettings
-from looprepair.repair.provider import Failure, MockProvider, ModelProvider, RepairError
+from looprepair.repair.provider import (
+    Failure,
+    MockProvider,
+    ModelProvider,
+    QueueMockProvider,
+    RepairError,
+)
 
 __all__ = [
     "Accounting",
@@ -14,6 +20,7 @@ __all__ = [
     "ModelProvider",
     "OpenAIProvider",
     "OpenAISettings",
+    "QueueMockProvider",
     "RepairAdapter",
     "RepairEngine",
     "RepairError",

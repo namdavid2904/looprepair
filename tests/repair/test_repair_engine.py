@@ -218,22 +218,50 @@ def test_feature_config_is_supported_or_rejected_before_dispatch(
     baseline = RepairEngine(EngineSettings(), provider, approved).generate(scenario, analysis)
     validation = ValidateResult(outcome=ValidateOutcome.COMPILE_FAIL)
     provider.calls.clear()
-    engine = RepairEngine(
-        EngineSettings(
-            features=Features(location_prediction=location, trace_ranking=ranking),
-        ),
-        provider,
-        approved,
-    )
     if location:
-        with pytest.raises(RepairError) as unsupported:
-            engine.generate(scenario, analysis)
-        assert unsupported.value.category == Failure.FEATURE_UNAVAILABLE
-        with pytest.raises(RepairError) as unsupported:
-            engine.refine(scenario, analysis, baseline, validation, GuideSignals(sink="sum"))
-        assert unsupported.value.category == Failure.FEATURE_UNAVAILABLE
-        assert not provider.calls
+        from looprepair.repair.provider import QueueMockProvider
+
+        seq = json.dumps({"sequence": "1,2,[ADD],3"})
+        patch = json.dumps({"patched_function": _PATCH})
+        queued = QueueMockProvider([seq, patch, seq, patch])
+        engine = RepairEngine(
+            EngineSettings(
+                features=Features(location_prediction=location, trace_ranking=ranking),
+            ),
+            queued,
+            _approved_with_hunks,
+        )
+        analysis = AnalyzeResult(
+            ok=True,
+            metadata={
+                "vulnerable_locations": [
+                    {"file": "src/total.c", "line": 9},
+                ]
+            },
+        )
+        candidate = engine.generate(scenario, analysis)
+        assert candidate.metadata["effective_features"]["location_prediction"] is True
+        assert candidate.metadata["predicted_sequence"].startswith("1,2")
+        assert queued.calls[0].operation_id.endswith("-locpred")
+        assert queued.calls[1].operation_id.endswith("-patch")
+        if ranking:
+            with pytest.raises(RepairError) as missing_baseline:
+                engine.refine(
+                    scenario,
+                    analysis,
+                    candidate,
+                    validation,
+                    GuideSignals(tsc=0.5),
+                )
+            assert missing_baseline.value.category == Failure.CONTEXT_UNAVAILABLE
     elif ranking:
+        engine = RepairEngine(
+            EngineSettings(
+                features=Features(location_prediction=location, trace_ranking=ranking),
+            ),
+            provider,
+            approved,
+        )
         # Trace ranking is applied at refine; generate is allowed.
         candidate = engine.generate(scenario, analysis)
         assert candidate.metadata["requested_features"]["trace_ranking"] is True
@@ -243,6 +271,13 @@ def test_feature_config_is_supported_or_rejected_before_dispatch(
         assert missing_baseline.value.category == Failure.CONTEXT_UNAVAILABLE
         assert len(provider.calls) == 1
     else:
+        engine = RepairEngine(
+            EngineSettings(
+                features=Features(location_prediction=location, trace_ranking=ranking),
+            ),
+            provider,
+            approved,
+        )
         candidate = engine.generate(scenario, analysis)
         assert candidate.metadata["requested_features"] == {
             "location_prediction": False,
@@ -252,6 +287,97 @@ def test_feature_config_is_supported_or_rejected_before_dispatch(
             "location_prediction": False,
             "trace_ranking": None,
         }
+
+
+def _approved_with_hunks(project: str, case_id: str) -> RepairInput | None:
+    base = approved(project, case_id)
+    if base is None:
+        return None
+    return RepairInput(
+        source=base.source,
+        expected_behavior=base.expected_behavior,
+        first_line=base.first_line,
+        source_file=base.source_file,
+        vulnerable_hunks=[2],
+    )
+
+
+class _MemoryPredict:
+    def __init__(self) -> None:
+        self.records: dict[int, object] = {}
+
+    def get(self, attempt: int):
+        return self.records.get(attempt)
+
+    def put(self, record) -> None:
+        self.records[record.attempt] = record
+
+
+def test_location_prediction_reuses_checkpoint(scenario):
+    from looprepair.repair.provider import QueueMockProvider
+
+    analysis = AnalyzeResult(ok=True)
+    cache = _MemoryPredict()
+    queued = QueueMockProvider(
+        [json.dumps({"sequence": "1,2,[ADD],3"}), json.dumps({"patched_function": _PATCH})]
+    )
+    engine = RepairEngine(
+        EngineSettings(features=Features(location_prediction=True)),
+        queued,
+        _approved_with_hunks,
+        predict_checkpoint=cache,
+    )
+    first = engine.generate(scenario, analysis)
+    assert len(queued.calls) == 2
+    assert 1 in cache.records
+    queued2 = QueueMockProvider([json.dumps({"patched_function": _PATCH})])
+    engine2 = RepairEngine(
+        EngineSettings(features=Features(location_prediction=True)),
+        queued2,
+        _approved_with_hunks,
+        predict_checkpoint=cache,
+    )
+    second = engine2.generate(scenario, analysis)
+    assert len(queued2.calls) == 1
+    assert queued2.calls[0].operation_id.endswith("-patch")
+    assert second.metadata["predicted_sequence"] == first.metadata["predicted_sequence"]
+
+
+def test_location_prediction_missing_hunks(scenario, provider):
+    engine = RepairEngine(
+        EngineSettings(features=Features(location_prediction=True)),
+        provider,
+        approved,
+    )
+    with pytest.raises(RepairError) as err:
+        engine.generate(scenario, AnalyzeResult(ok=True))
+    assert err.value.category == Failure.CONTEXT_UNAVAILABLE
+    assert not provider.calls
+
+
+def test_location_prediction_checkpoint_mismatch_fails_loud(scenario):
+    from looprepair.control.artifacts import LocationPredictRecord
+    from looprepair.repair.provider import QueueMockProvider
+
+    cache = _MemoryPredict()
+    cache.put(
+        LocationPredictRecord(
+            attempt=1,
+            sequence="1,2,3",
+            context_id="wrong",
+            requested_features={"location_prediction": True, "trace_ranking": False},
+            vulnerable_hunks=[{"relative_line": 2, "file_line": 9, "line_text": "x"}],
+        )
+    )
+    engine = RepairEngine(
+        EngineSettings(features=Features(location_prediction=True)),
+        QueueMockProvider([json.dumps({"patched_function": _PATCH})]),
+        _approved_with_hunks,
+        predict_checkpoint=cache,
+    )
+    with pytest.raises(RepairError) as err:
+        engine.generate(scenario, AnalyzeResult(ok=True))
+    assert err.value.category == Failure.CONTEXT_UNAVAILABLE
 
 
 def test_refine_with_trace_ranking_keeps_scored_candidate(scenario, provider):

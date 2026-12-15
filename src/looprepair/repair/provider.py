@@ -93,15 +93,42 @@ class MockProvider:
     """Return a fixed fixture response with no external I/O or billed requests."""
 
     def __init__(self, response: str, *, model: str = MODEL_SNAPSHOT) -> None:
-        self._reply = Completion(
-            text=response,
+        self._replies = [response]
+        self._model = model
+
+    def complete(self, request: CompletionRequest) -> Completion:
+        return Completion(
+            text=self._replies[0],
             usage=ProviderUsage(
                 origin="mock",
-                requested_model=model,
+                requested_model=self._model,
                 input_tokens=0,
                 output_tokens=0,
             ),
         )
 
+
+class QueueMockProvider:
+    """Return queued fixture responses in order (predict then generate)."""
+
+    def __init__(self, responses: list[str], *, model: str = MODEL_SNAPSHOT) -> None:
+        if not responses:
+            raise ValueError("QueueMockProvider requires at least one response")
+        self._replies = list(responses)
+        self._model = model
+        self.calls: list[CompletionRequest] = []
+
     def complete(self, request: CompletionRequest) -> Completion:
-        return self._reply
+        self.calls.append(request)
+        if not self._replies:
+            raise RepairError(Failure.UNUSABLE_RESPONSE)
+        text = self._replies.pop(0)
+        return Completion(
+            text=text,
+            usage=ProviderUsage(
+                origin="mock",
+                requested_model=self._model,
+                input_tokens=0,
+                output_tokens=0,
+            ),
+        )

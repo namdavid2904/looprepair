@@ -71,6 +71,8 @@ def _build_settings(
     experiment_id: str | None = None,
     max_attempts: int | None = None,
     resume_by_default: bool | None = None,
+    location_prediction: bool | None = None,
+    trace_ranking: bool | None = None,
 ) -> Settings:
     settings_kwargs: dict = {}
     if runs_dir is not None:
@@ -83,6 +85,10 @@ def _build_settings(
         settings_kwargs["max_attempts"] = max_attempts
     if resume_by_default is not None:
         settings_kwargs["resume_by_default"] = resume_by_default
+    if location_prediction is not None:
+        settings_kwargs["location_prediction"] = location_prediction
+    if trace_ranking is not None:
+        settings_kwargs["trace_ranking"] = trace_ranking
     try:
         return Settings(**settings_kwargs)
     except ValidationError as exc:
@@ -328,6 +334,12 @@ def repair_cmd(
     model_name: Annotated[str | None, typer.Option("--model-name")] = None,
     experiment_id: Annotated[str | None, typer.Option("--experiment-id")] = None,
     max_attempts: Annotated[int | None, typer.Option("--max-attempts")] = None,
+    location_prediction: Annotated[
+        bool, typer.Option("--location-prediction/--no-location-prediction")
+    ] = False,
+    trace_ranking: Annotated[
+        bool, typer.Option("--trace-ranking/--no-trace-ranking")
+    ] = False,
     ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
     allow_fake_lab: Annotated[bool, typer.Option("--allow-fake-lab")] = False,
     repair_input: Annotated[
@@ -361,6 +373,8 @@ def repair_cmd(
         model_name=resolved_model,
         experiment_id=experiment_id,
         max_attempts=max_attempts,
+        location_prediction=location_prediction,
+        trace_ranking=trace_ranking,
     )
     ctx = _repair_context(
         settings=settings,
@@ -422,6 +436,12 @@ def batch_cmd(
     model_name: Annotated[str | None, typer.Option("--model-name")] = None,
     experiment_id: Annotated[str | None, typer.Option("--experiment-id")] = None,
     max_attempts: Annotated[int | None, typer.Option("--max-attempts")] = None,
+    location_prediction: Annotated[
+        bool, typer.Option("--location-prediction/--no-location-prediction")
+    ] = False,
+    trace_ranking: Annotated[
+        bool, typer.Option("--trace-ranking/--no-trace-ranking")
+    ] = False,
     ledger: Annotated[Path | None, typer.Option("--ledger")] = None,
     allow_fake_lab: Annotated[bool, typer.Option("--allow-fake-lab")] = False,
     container: Annotated[
@@ -455,6 +475,8 @@ def batch_cmd(
         model_name=resolved_model,
         experiment_id=experiment_id,
         max_attempts=max_attempts,
+        location_prediction=location_prediction,
+        trace_ranking=trace_ranking,
     )
 
     prepared = _prepare_batch_rows(

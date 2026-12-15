@@ -53,6 +53,7 @@ class RepairInput(Record):
     expected_behavior: str = Field(min_length=1, max_length=2000)
     first_line: Limit | None = None
     source_file: SourcePath | None = None
+    vulnerable_hunks: list[int] | None = None
 
     @field_validator("source", "expected_behavior")
     @classmethod
@@ -100,10 +101,17 @@ class RepairEngine:
         settings: EngineSettings,
         provider: ModelProvider,
         approved_input: Callable[[str, str], RepairInput | None],
+        *,
+        predict_checkpoint: object | None = None,
     ) -> None:
         self.settings = settings
         self.provider = provider
         self._approved_input = approved_input
+        self.predict_checkpoint = predict_checkpoint
+
+    def bind_predict_checkpoint(self, checkpoint: object | None) -> None:
+        """Bind or clear the per-run predict artifact adapter (orchestrator/CLI)."""
+        self.predict_checkpoint = checkpoint
 
     def generate(
         self, scenario: Scenario, analyze: AnalyzeResult, *, attempt: int = 1
@@ -134,8 +142,6 @@ class RepairEngine:
             or next_attempt <= prev_candidate.attempt
         ):
             raise RepairError(Failure.INVALID_REFINEMENT)
-        if self.settings.features.location_prediction:
-            raise RepairError(Failure.FEATURE_UNAVAILABLE)
         if self.settings.features.trace_ranking:
             self._require_trace_rank_keeps(prev_candidate, guide, analyze)
         return self._make_candidate(
@@ -193,8 +199,6 @@ class RepairEngine:
     ) -> Candidate:
         if type(attempt) is not int or not 1 <= attempt <= self.settings.max_attempts:
             raise RepairError(Failure.ATTEMPT_LIMIT)
-        if self.settings.features.location_prediction:
-            raise RepairError(Failure.FEATURE_UNAVAILABLE)
         # Only the analysis readiness bit crosses this boundary. File paths and raw
         # diagnostics remain with their producers.
         if not analyze.ok:
@@ -223,10 +227,6 @@ class RepairEngine:
             approved.source_file or "",
         )
         requested_features = self.settings.features.model_dump()
-        payload = {
-            "source": approved.source,
-            "expected_behavior": approved.expected_behavior,
-        }
         if feedback is not None and previous is not None:
             if (
                 previous.metadata.get("context_id") != context_id
@@ -235,13 +235,51 @@ class RepairEngine:
                 != (first, last, filename)
             ):
                 raise RepairError(Failure.INVALID_REFINEMENT)
-            payload.update(
-                validation_summary=feedback, previous_candidate=previous.patched_function
-            )
+
         operation = self._operation_id(scenario, attempt)
+        predicted_sequence: str | None = None
+        predict_usage: dict | None = None
+        location_on = self.settings.features.location_prediction
+        if location_on:
+            predicted_sequence, predict_usage = self._predict_sequence(
+                scenario=scenario,
+                analyze=analyze,
+                approved=approved,
+                attempt=attempt,
+                operation=operation,
+                context_id=context_id,
+                requested_features=requested_features,
+            )
+            from looprepair.repair.location_predict import build_location_aware_repair_payload
+
+            hunks = self._hunks_for(approved, analyze)
+            primary = hunks[0]
+            payload = build_location_aware_repair_payload(
+                source=approved.source,
+                expected_behavior=approved.expected_behavior,
+                sequence=predicted_sequence,
+                primary=primary,
+                feedback=feedback,
+                previous_candidate=(
+                    previous.patched_function if previous is not None else None
+                ),
+            )
+            patch_op = f"{operation}-patch"
+        else:
+            payload = {
+                "source": approved.source,
+                "expected_behavior": approved.expected_behavior,
+            }
+            if feedback is not None and previous is not None:
+                payload.update(
+                    validation_summary=feedback,
+                    previous_candidate=previous.patched_function,
+                )
+            patch_op = operation
+
         try:
             request = CompletionRequest(
-                operation_id=operation,
+                operation_id=patch_op,
                 instruction=_INSTRUCTION,
                 content=json.dumps(payload, ensure_ascii=False),
                 json_object=True,
@@ -252,7 +290,7 @@ class RepairEngine:
             completion = self.provider.complete(request)
         except RepairError as error:
             error.attempt = attempt
-            error.operation_id = operation
+            error.operation_id = patch_op
             raise
         try:
             patch = _Patch.model_validate_json(completion.text).patched_function
@@ -261,8 +299,11 @@ class RepairEngine:
                 Failure.INVALID_CANDIDATE,
                 completion.usage,
                 attempt=attempt,
-                operation_id=operation,
+                operation_id=patch_op,
             ) from None
+        usages = [completion.usage.model_dump(mode="json")]
+        if predict_usage is not None:
+            usages.insert(0, predict_usage)
         return Candidate(
             patched_function=patch,
             start_line=first,
@@ -277,7 +318,7 @@ class RepairEngine:
                 "phase": phase,
                 "requested_features": requested_features,
                 "effective_features": {
-                    "location_prediction": False,
+                    "location_prediction": bool(location_on and predicted_sequence),
                     "trace_ranking": (
                         True
                         if self.settings.features.trace_ranking and phase == "refine"
@@ -285,6 +326,115 @@ class RepairEngine:
                     ),
                 },
                 "usage": completion.usage.model_dump(mode="json"),
+                "usages": usages,
+                **(
+                    {"predicted_sequence": predicted_sequence}
+                    if predicted_sequence is not None
+                    else {}
+                ),
                 **({"file": filename} if filename else {}),
             },
         )
+
+    def _hunks_for(self, approved: RepairInput, analyze: AnalyzeResult):
+        from looprepair.repair.location_predict import VulnerableHunk, resolve_vulnerable_hunks
+
+        if approved.vulnerable_hunks:
+            lines = approved.source.splitlines() or [approved.source]
+            hunks = []
+            for relative in approved.vulnerable_hunks:
+                if type(relative) is not int or not 1 <= relative <= len(lines):
+                    continue
+                file_line = (
+                    approved.first_line + relative - 1
+                    if approved.first_line is not None
+                    else relative
+                )
+                hunks.append(
+                    VulnerableHunk(
+                        relative_line=relative,
+                        file_line=file_line,
+                        line_text=lines[relative - 1],
+                    )
+                )
+            return hunks
+        raw = analyze.metadata.get("vulnerable_locations")
+        if not isinstance(raw, list):
+            return []
+        return resolve_vulnerable_hunks(approved, raw)
+
+    def _predict_sequence(
+        self,
+        *,
+        scenario: Scenario,  # noqa: ARG002 — kept for call-site symmetry / future ledger
+        analyze: AnalyzeResult,
+        approved: RepairInput,
+        attempt: int,
+        operation: str,
+        context_id: str,
+        requested_features: dict,
+    ) -> tuple[str, dict]:
+        from looprepair.control.artifacts import LocationPredictRecord
+        from looprepair.repair.location_predict import (
+            build_predict_content,
+            parse_predict_response,
+            predict_instruction,
+        )
+
+        hunks = self._hunks_for(approved, analyze)
+        if not hunks:
+            raise RepairError(Failure.CONTEXT_UNAVAILABLE)
+        primary = hunks[0]
+        hunk_dump = [h.model_dump(mode="json") for h in hunks]
+        cache = self.predict_checkpoint
+        if cache is not None:
+            existing = cache.get(attempt)
+            if existing is not None:
+                if (
+                    existing.context_id != context_id
+                    or existing.requested_features != requested_features
+                    or existing.vulnerable_hunks != hunk_dump
+                ):
+                    raise RepairError(Failure.CONTEXT_UNAVAILABLE)
+                return existing.sequence, dict(existing.usage)
+
+        predict_op = f"{operation}-locpred"
+        try:
+            request = CompletionRequest(
+                operation_id=predict_op,
+                instruction=predict_instruction(),
+                content=build_predict_content(
+                    function=approved.source, primary=primary, all_hunks=hunks
+                ),
+                json_object=True,
+            )
+        except ValidationError:
+            raise RepairError(Failure.CONTEXT_UNAVAILABLE) from None
+        try:
+            completion = self.provider.complete(request)
+        except RepairError as error:
+            error.attempt = attempt
+            error.operation_id = predict_op
+            raise
+        try:
+            sequence = parse_predict_response(completion.text)
+        except ValueError:
+            raise RepairError(
+                Failure.INVALID_CANDIDATE,
+                completion.usage,
+                attempt=attempt,
+                operation_id=predict_op,
+            ) from None
+        usage = completion.usage.model_dump(mode="json")
+        if cache is not None:
+            cache.put(
+                LocationPredictRecord(
+                    attempt=attempt,
+                    sequence=sequence,
+                    context_id=context_id,
+                    requested_features=requested_features,
+                    vulnerable_hunks=hunk_dump,
+                    usage=usage,
+                )
+            )
+        return sequence, usage

@@ -214,6 +214,7 @@ def validate_evidence(evidence: dict) -> list[str]:
 
 
 def cmd_analyze(args: argparse.Namespace) -> int:
+    import localization  # noqa: PLC0415
     import taint_evidence  # noqa: PLC0415
 
     scn = load_scenario(args.bug_json, args.minutes)
@@ -227,6 +228,20 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     adir = scn.analysis_directory
     if not os.path.exists(scn.localization_path):
         return emit({"ok": False, "skip_reason": "analysis produced no localization.json"})
+
+    try:
+        with open(scn.localization_path, encoding="utf-8") as fh:
+            localization_raw = json.load(fh)
+        vulnerable_locations = localization.parse_vulnerable_locations(localization_raw)
+    except Exception as exc:
+        return emit(
+            {
+                "ok": False,
+                "skip_reason": (
+                    f"could not parse localization.json: {type(exc).__name__}: {exc}"
+                ),
+            }
+        )
 
     try:
         evidence = taint_evidence.read_evidence(adir)
@@ -282,6 +297,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             "taint_path": taint_path,
             "bug_type": evidence["bug_type"],
             "evidence": evidence,
+            "vulnerable_locations": vulnerable_locations,
         }
     )
 

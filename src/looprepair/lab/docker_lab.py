@@ -29,7 +29,7 @@ from looprepair.lab.ranking import signals_from_evidence
 
 MARKER = "LABCTL_RESULT "
 CONTAINER_DIR = Path(__file__).parent / "container"
-TOOL_FILES = ("taint_evidence.py", "lab_ctl.py")
+TOOL_FILES = ("taint_evidence.py", "localization.py", "lab_ctl.py")
 
 
 class LabError(RuntimeError):
@@ -144,16 +144,20 @@ class DockerLab:
         if not result.get("ok"):
             return AnalyzeResult(ok=False, skip_reason=result.get("skip_reason", "analysis failed"))
         evidence = result["evidence"]
+        metadata: dict[str, Any] = {
+            "analysis_dir": result["analysis_dir"],
+            "analysis_path": result["analysis_path"],
+            "guide_baseline": signals_from_evidence(evidence).model_dump(mode="json"),
+        }
+        locations = result.get("vulnerable_locations")
+        if isinstance(locations, list):
+            metadata["vulnerable_locations"] = locations
         return AnalyzeResult(
             ok=True,
             localization_path=Path(result["localization_path"]),
             taint_path=Path(result["taint_path"]) if result.get("taint_path") else None,
             bug_type=result.get("bug_type") or None,
-            metadata={
-                "analysis_dir": result["analysis_dir"],
-                "analysis_path": result["analysis_path"],
-                "guide_baseline": signals_from_evidence(evidence).model_dump(mode="json"),
-            },
+            metadata=metadata,
         )
 
     def validate(self, scenario: Scenario, candidate: Candidate) -> ValidateResult:

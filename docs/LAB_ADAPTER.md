@@ -9,7 +9,7 @@ The CLI can select `DockerLab` with the validation adapter (see [From the CLI](#
 | `LabAdapter` method | Implementation |
 |---|---|
 | `rebuild` | container `lab_ctl.py rebuild` (upstream `Scenario.rebuild(prebuild=True)`) |
-| `analyze` | container `lab_ctl.py analyze` (upstream `Scenario.analyze`, cached by upstream). Paths in `AnalyzeResult` are **container paths**. `metadata["guide_baseline"]` holds the unpatched `GuideSignals`. |
+| `analyze` | container `lab_ctl.py analyze` (upstream `Scenario.analyze`, cached by upstream). Paths in `AnalyzeResult` are **container paths**. `metadata["guide_baseline"]` holds the unpatched `GuideSignals`. `metadata["vulnerable_locations"]` is a list of `{file, line, constraint?}` parsed from CrashRepair `localization.json` (malformed localization fails analyze). |
 | `validate` | delegates to the injected validator (PR #4 `ValidationEngine`); raises `LabError` if none |
 | `analyze_for_guide` | container `lab_ctl.py guide`: apply candidate, rebuild, analyze, read taint evidence **while patched**, revert, restore source and baseline analysis. Candidate file is resolved like the validation engine (absolute, relative to the source dir, or a unique file name); `metadata["diff"]` (paper patches) works as well as a line range. By default (`restore_build=True`) runs the validator's clean `prepare()` after each guide so binaries match the restored source. Failure/timeout raises `LabError` (orchestrator must not refine blind); pass `restore_build=False` only when a caller will rebuild before the next validate. |
 
