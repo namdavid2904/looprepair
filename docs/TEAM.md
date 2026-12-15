@@ -51,7 +51,7 @@ Four people. One owner per folder. Others may help; the owner merges and explain
 
 **Owns**
 - Reproduce instructions and experiment tables
-- CI when the team adds it
+- CI (`ruff` + `pytest`) on pull requests into `master`
 - Aggregating `report.json` into RQ metrics
 - RQ2 review scheduling (two reviewers + tie-break)
 
@@ -73,8 +73,7 @@ Four people. One owner per folder. Others may help; the owner merges and explain
 - Prefer fail-loud errors and typed reports over silent skips.
 - After `ci` is green on `master`, require the `ci` check on PRs into `master`.
 
-## Ownership questions for team review
+## Ownership notes
 
-- Confirm who coordinates the DockerLab handoff across CLI registration, validator configuration, and artifact ownership.
-- Discuss any proposed changes to function extraction, ranking, or CI responsibilities as a team. The agreements above apply until the team decides otherwise.
-- Nam must explicitly review PR #11's changes to `src/looprepair/control/` and `src/looprepair/cli/` before merge.
+- DockerLab CLI registration ships with the control-plane CLI; lab owns container behavior, validation owns PoV evidence under the run folder.
+- Ranking lives in `repair.ranking` with a lab compatibility wrapper; repair owns refine-time use of ranked guide signals.
