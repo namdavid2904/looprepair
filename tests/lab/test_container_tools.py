@@ -97,7 +97,11 @@ def test_function_diff_applies_and_reverts_with_patch(tmp_path):
 def test_resolve_source_matches_validation_engine_rules(tmp_path):
     (tmp_path / "tools").mkdir()
     (tmp_path / "tools" / "gif2tiff.c").write_text("x")
-    assert lab_ctl.resolve_source(str(tmp_path), "/abs/a.c") == "/abs/a.c"
+    assert lab_ctl.resolve_source(str(tmp_path), str(tmp_path / "tools" / "gif2tiff.c")) == str(
+        tmp_path / "tools" / "gif2tiff.c"
+    )
+    with pytest.raises(ValueError, match="escapes source directory"):
+        lab_ctl.resolve_source(str(tmp_path), "/abs/a.c")
     assert lab_ctl.resolve_source(str(tmp_path), "tools/gif2tiff.c") == str(
         tmp_path / "tools" / "gif2tiff.c"
     )
@@ -117,3 +121,49 @@ def test_hunks_only_strips_headers_and_validates():
     assert lab_ctl.hunks_only("@@ -1 +1 @@\n-x\n+y\n").endswith("+y\n")
     with pytest.raises(ValueError, match="no hunks"):
         lab_ctl.hunks_only("--- a\n+++ b\n")
+
+
+def test_validate_evidence_rejects_missing_taint_log():
+    evidence = {
+        "taint_log": None,
+        "sink": {"file": "/src/test.c"},
+        "statements": 1,
+        "total_statements": 4,
+    }
+    assert "taint.log is missing" in lab_ctl.validate_evidence(evidence)
+
+
+def test_validate_evidence_rejects_empty_taint_log(tmp_path):
+    taint_log = tmp_path / "taint.log"
+    taint_log.write_text("")
+    evidence = {
+        "taint_log": str(taint_log),
+        "sink": {"file": "/src/test.c"},
+        "statements": 1,
+        "total_statements": 4,
+    }
+    assert "taint.log is empty" in lab_ctl.validate_evidence(evidence)
+
+
+def test_validate_evidence_rejects_missing_sink(tmp_path):
+    taint_log = tmp_path / "taint.log"
+    taint_log.write_text("some taint evidence\n")
+    evidence = {
+        "taint_log": str(taint_log),
+        "sink": None,
+        "statements": 1,
+        "total_statements": 4,
+    }
+    assert "no valid sink found" in lab_ctl.validate_evidence(evidence)
+
+
+def test_validate_evidence_accepts_complete_evidence(tmp_path):
+    taint_log = tmp_path / "taint.log"
+    taint_log.write_text("some taint evidence\n")
+    evidence = {
+        "taint_log": str(taint_log),
+        "sink": {"file": "/src/test.c"},
+        "statements": 2,
+        "total_statements": 4,
+    }
+    assert lab_ctl.validate_evidence(evidence) == []

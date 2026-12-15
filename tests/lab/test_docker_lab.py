@@ -64,13 +64,21 @@ CANDIDATE = Candidate(
 )  # fmt: skip
 
 
+class FakeValidator:
+    def mark_rebuilt(self, scenario):
+        pass
+
+    def validate(self, scenario, candidate):
+        return ValidateResult(outcome=ValidateOutcome.ERROR)
+
+
 def lab(reply: dict | None = None, **kw) -> tuple[DockerLab, FakeRunner]:
     runner = FakeRunner(reply, **kw)
-    return DockerLab(runner), runner
+    return DockerLab(runner, FakeValidator()), runner
 
 
 def test_dockerlab_satisfies_the_labadapter_protocol():
-    adapter: LabAdapter = DockerLab(FakeRunner())  # checked by type checkers, smoke at runtime
+    adapter: LabAdapter = DockerLab(FakeRunner(), FakeValidator())
     assert adapter is not None
 
 
@@ -124,14 +132,19 @@ def test_analyze_for_guide_sends_the_candidate_and_returns_signals():
     }  # fmt: skip
 
 
-def test_analyze_for_guide_failures_are_typed_signals_not_exceptions():
-    signals = lab({"ok": False, "stage": "compile", "error": "make failed"})[0].analyze_for_guide(
-        SCENARIO, CANDIDATE
-    )
-    assert signals.metadata == {"ok": False, "stage": "compile", "error": "make failed"}
-    assert lab(timed_out=True)[0].analyze_for_guide(SCENARIO, CANDIDATE).metadata["stage"] == (
-        "timeout"
-    )
+def test_analyze_for_guide_failures_raise_lab_error():
+    with pytest.raises(LabError, match="guide analysis failed at compile"):
+        lab({"ok": False, "stage": "compile", "error": "make failed"})[0].analyze_for_guide(
+            SCENARIO, CANDIDATE
+        )
+
+    with pytest.raises(LabError, match="guide analysis failed at analyze"):
+        lab({"ok": False, "stage": "analyze", "error": "analysis failed"})[0].analyze_for_guide(
+            SCENARIO, CANDIDATE
+        )
+
+    with pytest.raises(LabError, match="guide analysis timed out"):
+        lab(None)[0].analyze_for_guide(SCENARIO, CANDIDATE)
 
 
 def test_analyze_for_guide_requires_a_locatable_candidate():
@@ -143,12 +156,16 @@ def test_validate_delegates_or_fails_loudly():
     expected = ValidateResult(outcome=ValidateOutcome.ACCEPT)
 
     class Validator:
+        def mark_rebuilt(self, scenario):
+            pass
+
         def validate(self, scenario, candidate):
             return expected
 
     assert DockerLab(FakeRunner(), Validator()).validate(SCENARIO, CANDIDATE) is expected
-    with pytest.raises(LabError, match="validator"):
-        DockerLab(FakeRunner()).validate(SCENARIO, CANDIDATE)
+
+    with pytest.raises(TypeError, match="mark_rebuilt"):
+        DockerLab(FakeRunner())
 
 
 def test_missing_result_line_is_a_lab_error_with_context():
@@ -159,7 +176,7 @@ def test_missing_result_line_is_a_lab_error_with_context():
             return super().run(command, **kw)
 
     with pytest.raises(LabError, match="no module named scenario"):
-        DockerLab(Silent()).rebuild(SCENARIO)
+        DockerLab(Silent(), FakeValidator()).rebuild(SCENARIO)
 
 
 def test_e2e_fallback_runner_builds_docker_exec_argv(monkeypatch):
@@ -192,6 +209,9 @@ def test_restore_build_rebuilds_after_guide_and_fails_loudly():
     calls: list[str] = []
 
     class Validator:
+        def mark_rebuilt(self, scenario):
+            pass
+
         def __init__(self, rc: int) -> None:
             self.rc = rc
 

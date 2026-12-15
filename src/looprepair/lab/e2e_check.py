@@ -78,7 +78,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     names = [n for n in VARIANTS if not args.only or n in args.only.split(",")]
     runner = make_runner(args.container)
-    lab = DockerLab(runner)
+
+    from looprepair.validation import ValidationEngine
+
+    validator = ValidationEngine(runner, runs_root="runs")
+    lab = DockerLab(runner, validator=validator)
     scenario = Scenario(
         project="libtiff", vul_id="CVE-2016-3186", run_id="e2e",
         bug_json=Path(f"{BUG}/bug.json"), work_dir=Path("/tmp/looprepair-e2e"),

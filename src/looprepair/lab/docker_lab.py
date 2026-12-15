@@ -25,7 +25,7 @@ from looprepair.contracts.models import (
     Scenario,
     ValidateResult,
 )
-from looprepair.lab.ranking import failed_signals, signals_from_evidence
+from looprepair.lab.ranking import signals_from_evidence
 
 MARKER = "LABCTL_RESULT "
 CONTAINER_DIR = Path(__file__).parent / "container"
@@ -51,9 +51,11 @@ class Runner(Protocol):
 
 
 class Validator(Protocol):
-    """Structural match for PR #4's `ValidationEngine`."""
+    """Structural match for the validation engine."""
 
     def validate(self, scenario: Scenario, candidate: Candidate) -> ValidateResult: ...
+
+    def mark_rebuilt(self, scenario: Scenario) -> None: ...
 
 
 class DockerLab:
@@ -70,6 +72,9 @@ class DockerLab:
         analysis_minutes: int | None = None,
         restore_build: bool = False,
     ) -> None:
+        if validator is None or not callable(getattr(validator, "mark_rebuilt", None)):
+            raise TypeError("DockerLab requires a validator implementing mark_rebuilt(scenario)")
+
         self.runner = runner
         self.validator = validator
         self.tools_dir = tools_dir
@@ -125,6 +130,10 @@ class DockerLab:
         if not result.get("ok"):
             raise LabError(f"rebuild failed: {result.get('error', 'unknown error')}")
 
+        # The container rebuilt the unpatched source successfully.
+        # Tell ValidationEngine that its baseline is safe to evaluate.
+        self.validator.mark_rebuilt(scenario)
+
     def analyze(self, scenario: Scenario) -> AnalyzeResult:
         result = self._ctl(
             f"analyze {shlex.quote(str(scenario.bug_json))}{self._minutes()}",
@@ -152,6 +161,17 @@ class DockerLab:
             raise LabError("DockerLab.validate needs a validator (PR #4 ValidationEngine)")
         return self.validator.validate(scenario, candidate)
 
+    def _recover_interrupted_guide(self, scenario: Scenario) -> None:
+        """Ask the container to restore source and analysis state after interruption."""
+        result = self._ctl(
+            f"recover {shlex.quote(str(scenario.bug_json))}",
+            timeout=60,
+        )
+        if result is None:
+            raise LabError("guide recovery command timed out")
+        if not result.get("ok"):
+            raise LabError(f"guide recovery failed: {result.get('error', 'unknown error')}")
+
     def analyze_for_guide(self, scenario: Scenario, candidate: Candidate) -> GuideSignals:
         file = candidate.metadata.get("file")
         diff = candidate.metadata.get("diff")
@@ -159,6 +179,7 @@ class DockerLab:
             raise LabError(
                 "analyze_for_guide needs metadata['file'] plus metadata['diff'] or line range"
             )
+
         request: dict[str, Any] = {
             "file": file,
             "start_line": candidate.start_line,
@@ -168,18 +189,44 @@ class DockerLab:
         }
         if diff:
             request["diff"] = diff
+
         payload = json.dumps(request)
-        result = self._ctl(
-            f"guide {shlex.quote(str(scenario.bug_json))}{self._minutes()}",
-            stdin=payload,
-            timeout=self.guide_timeout,
-        )
+
+        try:
+            result = self._ctl(
+                f"guide {shlex.quote(str(scenario.bug_json))}{self._minutes()}",
+                stdin=payload,
+                timeout=self.guide_timeout,
+            )
+        except Exception:
+            # A missing result can mean the container process was interrupted.
+            self._recover_interrupted_guide(scenario)
+            if self.restore_build:
+                self._rebuild_baseline(scenario)
+            raise
+
+        if result is None:
+            try:
+                self._recover_interrupted_guide(scenario)
+            except LabError as recovery_error:
+                raise LabError(
+                    f"guide analysis timed out; recovery failed: {recovery_error}"
+                ) from recovery_error
+
+            if self.restore_build:
+                self._rebuild_baseline(scenario)
+            raise LabError("guide analysis timed out")
+
+        if not result.get("ok"):
+            if self.restore_build:
+                self._rebuild_baseline(scenario)
+            stage = result.get("stage", "unknown")
+            error = result.get("error", "guide analysis failed")
+            raise LabError(f"guide analysis failed at {stage}: {error}")
+
         if self.restore_build:
             self._rebuild_baseline(scenario)
-        if result is None:
-            return failed_signals("timeout", "guide analysis timed out")
-        if not result.get("ok"):
-            return failed_signals(result.get("stage", "unknown"), result.get("error", ""))
+
         return signals_from_evidence(result["evidence"])
 
     def _rebuild_baseline(self, scenario: Scenario) -> None:
