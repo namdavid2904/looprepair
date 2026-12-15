@@ -3,33 +3,35 @@
 ```
 looprepair/
 ├── docs/
-│   ├── TEAM.md          # roles and collaboration rules
-│   └── STRUCTURE.md     # this file
+│   ├── TEAM.md           # roles
+│   ├── STRUCTURE.md      # this file
+│   ├── CONTROL.md        # orchestrator, CLI, resume, fingerprints
+│   ├── LAB_ADAPTER.md    # DockerLab + ranking signals
+│   ├── REPAIR_ENGINE.md  # generate / refine / location prediction / OpenAI
+│   ├── EXPERIMENTS.md    # offline evaluation suite
+│   └── reproduce.md      # regenerate final-report tables
 ├── src/looprepair/
-│   ├── contracts/       # shared schemas (P0 leads; all agree)
-│   ├── cli/             # P0 — command entry points and adapter registry
-│   ├── control/         # P0 — orchestrator FSM, checkpoints, report
-│   ├── lab/             # P1 — Docker rebuild / analyze / validate
-│   ├── repair/          # P2 — LLM generate / refine / ranking
-│   ├── validation/      # P1 — validation engine and run-scoped evidence
-│   └── platform/        # P3 — metrics / eval helpers
-├── prompts/             # P2 — prompt text from upstream
-├── tests/
-│   ├── cli/             # P0
-│   ├── control/         # P0
-│   ├── lab/             # P1
-│   ├── repair/          # P2
-│   ├── platform/        # P3
-│   └── validation/      # P1
-└── runs/                # local outputs only (gitignored when used)
+│   ├── contracts/        # shared schemas (Nam leads; all agree)
+│   ├── cli/              # Nam — commands and adapter registry
+│   ├── control/          # Nam — FSM, checkpoints, report
+│   ├── lab/              # Batuhan — Docker rebuild / analyze / guide
+│   ├── repair/           # Gaurang — LLM generate / predict / refine / ranking
+│   ├── validation/       # Aarya — apply patch + PoV
+│   └── platform/         # Gaurang — metrics / campaigns
+├── prompts/              # Gaurang — prompt text (record upstream commit)
+├── experiments/
+│   └── final-report-runs/  # committed smoke / RQ artifacts
+├── tests/                # mirror package names
+└── runs/                 # local outputs (gitignored when used)
 ```
 
-## Data flow (when implementation starts)
+## Data flow
 
 ```
-control (P0)
-  → lab (P1): rebuild / analyze / validate
-  → repair (P2): generate / refine
+control (Nam)
+  → lab (Batuhan): rebuild / analyze / validate-via-injection / guide
+  → repair (Gaurang): generate / location-predict / refine (+ ranking)
+  → validation (Aarya): through LabAdapter.validate
   → report.json
-  → platform (P3): tables / metrics
+  → platform (Gaurang): tables / metrics when importing runs
 ```

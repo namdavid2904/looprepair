@@ -1,8 +1,8 @@
 # LoopRepair
 
-CS 520 team repo for replicating and extending the ICSE 2026 LoopRepair paper (VulnLoc+).
+CS 520 team repo for replicating and extending the ICSE 2026 LoopRepair paper on VulnLoc+.
 
-Installable Python package with a control-plane CLI, run-scoped checkpoints, typed lab and repair adapters, and an offline evaluation suite.
+We did not ship one giant script. The runner is a typed Python package: a control-plane orchestrator and CLI, a Docker lab adapter, a validation engine, a repair engine (including location prediction and refine-time ranking), and an offline experiment suite. Packages talk only through frozen contracts. CI runs a few hundred tests offline so you do not need Docker or an API key just to check the plumbing.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
@@ -12,34 +12,41 @@ make lint
 looprepair smoke-status
 ```
 
-`smoke-status` uses offline test adapters. `--lab docker` runs `DockerLab` against the LoopRepair container; see [the lab adapter guide](docs/LAB_ADAPTER.md#from-the-cli). The `batch` summary counts rows without infrastructure errors (`ok`), failed rows (`error`), and rows left `unprocessed`. A report storage failure stops the batch with exit code 1. A work-directory or batch-root creation failure stops it with exit code 2.
+`smoke-status` uses offline fakes. For a real lab: `--lab docker` against the LoopRepair container ([lab guide](docs/LAB_ADAPTER.md#from-the-cli)). Optional ablation flags: `--location-prediction` and `--trace-ranking` (default off). Batch summaries count `ok` / `error` / `unprocessed`; report-write failure exits 1; work-dir or batch-root failure exits 2.
 
 ## Reproducing the final report
 
-The results of our December 15, 2026 runs are in `experiments/final-report-runs/`. [docs/reproduce.md](docs/reproduce.md) has the commands that regenerate every table in the report.
+December 15, 2026 run artifacts live under `experiments/final-report-runs/`. [docs/reproduce.md](docs/reproduce.md) has the commands that regenerate each table.
 
-## Evaluation suite
+## How the pieces fit
 
-See [the experiment guide](docs/EXPERIMENTS.md) to plan campaigns, run offline fixtures, import existing run evidence, and review plausible patches.
+| Piece | Doc |
+|---|---|
+| Control plane, CLI, resume, fingerprints | [docs/CONTROL.md](docs/CONTROL.md) |
+| Docker lab + ranking signals | [docs/LAB_ADAPTER.md](docs/LAB_ADAPTER.md) |
+| Repair / OpenAI / location prediction | [docs/REPAIR_ENGINE.md](docs/REPAIR_ENGINE.md) |
+| Offline experiment suite | [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) |
+| Who owns what | [docs/TEAM.md](docs/TEAM.md) |
+| Layout | [docs/STRUCTURE.md](docs/STRUCTURE.md) |
+
+```text
+CLI → orchestrator
+        → lab: rebuild / analyze / validate / guide
+        → repair: generate / (predict+) refine
+        → runs/…/report.json
+```
 
 ## Who owns what
 
-| Person | Folder | Responsibility |
+| Person | Area | Responsibility |
 |---|---|---|
-| **P0 — Control plane** | `src/looprepair/control/` | CLI, Scenario FSM, checkpoints, budgets, `report.json` |
-| **P0 (leads shared schemas)** | `src/looprepair/contracts/` | Shared types every package must use (freeze before coding) |
-| **P1 — Lab / validation** | `src/looprepair/lab/` | Docker lab: rebuild, analyze, validate, PoV/fuzz |
-| **P2 — Repair / LLM** | `src/looprepair/repair/` + `prompts/` | Generate, refine, ranking, prompt text |
-| **P3 — Platform / eval** | `src/looprepair/platform/` + `docs/` + CI later | Metrics, reproduce docs, tables, review log |
-| **Everyone** | `tests/<same-name>/` | Tests live next to the package you own |
-
-Full detail: [docs/TEAM.md](docs/TEAM.md) · layout: [docs/STRUCTURE.md](docs/STRUCTURE.md)
+| **Nam** | `control/`, `cli/`, leads `contracts/` | Stage machine, CLI, checkpoints, resume, `report.json`, feature fingerprints |
+| **Batuhan** | `lab/` | Docker lab, analyze, `vulnerable_locations`, guide signals |
+| **Aarya** | `validation/` | Patch apply, ASan / PoV validation, contamination guards |
+| **Gaurang** | `repair/`, `prompts/`, `platform/` | Generate/refine, location prediction, ranking, OpenAI budget, experiment suite |
+| **Everyone** | `tests/<same-name>/` | Tests next to the package you own |
 
 ## Outside this repo
 
-- Docker image `fino2020/looprepair:v1.0` (VulnLoc+, crepair, KLEE)
+- Docker image `fino2020/looprepair:v1.0` (VulnLoc+, CrashRepair, KLEE)
 - Read-only upstream: https://github.com/Fino2020/LoopRepair
-
-## Repair adapter
-
-See [the repair engine guide](docs/REPAIR_ENGINE.md) for the mock provider, OpenAI accounting, and orchestrator handoff.
