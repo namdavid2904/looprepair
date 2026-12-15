@@ -2,7 +2,7 @@
 
 CS 520 team repo for replicating and extending the ICSE 2026 LoopRepair paper (VulnLoc+).
 
-Installable Python package with shared contracts and adapter Protocols. Control-plane implementation continues on `looprepair/control-plane`.
+Installable Python package with a control-plane CLI, run-scoped checkpoints, typed lab and repair adapters, and an offline evaluation suite.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
@@ -12,7 +12,7 @@ make lint
 looprepair smoke-status
 ```
 
-`smoke-status` uses offline test adapters. The `batch` summary counts rows without infrastructure errors (`ok`), failed rows (`error`), and rows left `unprocessed`. A report storage failure stops the batch with exit code 1. A work-directory or batch-root creation failure stops it with exit code 2.
+`smoke-status` uses offline test adapters. `--lab docker` runs `DockerLab` against the LoopRepair container; see [the lab adapter guide](docs/LAB_ADAPTER.md#from-the-cli). The `batch` summary counts rows without infrastructure errors (`ok`), failed rows (`error`), and rows left `unprocessed`. A report storage failure stops the batch with exit code 1. A work-directory or batch-root creation failure stops it with exit code 2.
 
 ## Evaluation suite
 

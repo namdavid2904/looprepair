@@ -4,7 +4,7 @@
 `fino2020/looprepair:v1.0` container. `looprepair.lab.ranking` ranks failing patches from the
 `GuideSignals` it returns. Tests need no Docker, KLEE or network.
 
-The CLI can select `DockerLab` with the validation adapter. Offline tests verify adapter construction and input handling. The historical measurements below predate that CLI integration. Live CLI behavior remains unverified for PR #11.
+The CLI can select `DockerLab` with the validation adapter (see [From the CLI](#from-the-cli)). Offline tests verify adapter construction and input handling. The historical measurements below predate that CLI integration. Live CLI behavior remains unverified for PR #11.
 
 | `LabAdapter` method | Implementation |
 |---|---|
@@ -75,3 +75,28 @@ shifted patches and keep the one with the changed sink.
 make lint test                        # no Docker
 python -m looprepair.lab.e2e_check    # needs the container; ~12 min; compares with the table above
 ```
+
+## From the CLI
+
+`--lab docker` builds `DockerLab` with a `ValidationEngine` that shares its `DockerRunner`,
+writes under `--runs-dir`, and uses the run's `config_fingerprint` for baseline caching.
+Docker is only touched when the run starts.
+
+- `--bug-json` is the **container** path to the VulnLoc `bug.json` (must be absolute; the host
+  does not check that it exists).
+- `--repair mock|openai` also needs `--repair-input`: a **host** JSON with `source`,
+  `expected_behavior`, `first_line` and `source_file` (relative to the bug's source dir), plus
+  `patched_function` or `mock_response` for `mock`. `first_line` must match the real file in the
+  container, since validation replaces those lines.
+- `--container` names the running container (default `LoopRepair`, as created by `setup_lab.sh`).
+
+```bash
+looprepair repair --lab docker --repair mock \
+  --project libtiff --vul-id CVE-2016-3186 \
+  --bug-json /data/vulnloc/libtiff/CVE-2016-3186/bug.json \
+  --repair-input inputs/libtiff-CVE-2016-3186.json \
+  --work-dir work/3186 --runs-dir runs
+```
+
+Batch rows take the same split: `{"project": ..., "vul_id": ..., "bug_json": "<container path>",
+"repair_input": "<host path>"}` with `looprepair batch --lab docker --repair mock ...`.
