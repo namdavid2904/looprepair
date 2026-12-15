@@ -110,6 +110,7 @@ def test_lab_and_repair_protocols_are_structural() -> None:
             analyze: AnalyzeResult,
             prev_candidate: Candidate,
             prev_validate: ValidateResult,
+            guide: GuideSignals,
         ) -> Candidate:
             return Candidate(patched_function="y", attempt=2)
 
@@ -132,6 +133,22 @@ def test_validate_result_accepts_all_outcomes(outcome: ValidateOutcome) -> None:
 def test_run_report_default_schema_version() -> None:
     report = RunReport(project="p", vul_id="v", run_id="run-1", attempts=0)
     assert report.schema_version == "2"
+
+
+def test_run_report_artifact_json_round_trip_preserves_measured_zero() -> None:
+    report = RunReport(
+        project="p",
+        vul_id="v",
+        run_id="run-1",
+        attempts=1,
+        llm_calls=0,
+        wall_clock_seconds=0.0,
+    )
+    loaded = RunReport.model_validate_json(report.artifact_json())
+    assert "llm_calls" in loaded.model_fields_set
+    assert loaded.llm_calls == 0
+    assert loaded.measured_fields is not None
+    assert "llm_calls" in loaded.measured_fields
 
 
 def test_guide_signals_round_trip() -> None:

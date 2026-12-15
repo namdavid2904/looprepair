@@ -5,9 +5,9 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-from typing import TypeVar
+from typing import Literal, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from looprepair.contracts.ids import assert_artifact_id
 from looprepair.contracts.models import (
@@ -19,6 +19,18 @@ from looprepair.contracts.models import (
 from looprepair.control.errors import ArtifactError
 
 T = TypeVar("T", bound=BaseModel)
+
+LlmPhase = Literal["generate", "refine"]
+LlmAttemptStatus = Literal["started", "completed", "failed"]
+
+
+class LlmAttemptRecord(BaseModel):
+    """Durable evidence that an LLM generate/refine was attempted for this run_id."""
+
+    attempt: int = Field(ge=1)
+    phase: LlmPhase
+    status: LlmAttemptStatus
+
 
 
 def analysis_cache_key(project: str, vul_id: str, source_hash: str, config_fingerprint: str) -> str:
@@ -108,11 +120,97 @@ class ArtifactStore:
 
     def save_report(self, project: str, vul_id: str, run_id: str, report: RunReport) -> Path:
         path = self.run_dir(project, vul_id, run_id) / "report.json"
-        self._atomic_write_text(path, report.model_dump_json())
+        self._atomic_write_text(path, report.artifact_json())
         return path
 
     def load_report(self, project: str, vul_id: str, run_id: str) -> RunReport:
         return self._read_model(self.run_dir(project, vul_id, run_id) / "report.json", RunReport)
+
+    def _llm_attempt_path(self, project: str, vul_id: str, run_id: str, attempt: int) -> Path:
+        return self.run_dir(project, vul_id, run_id) / f"llm_attempt_{attempt}.json"
+
+    def begin_llm_attempt(
+        self,
+        project: str,
+        vul_id: str,
+        run_id: str,
+        attempt: int,
+        phase: LlmPhase,
+    ) -> bool:
+        """Persist a started LLM attempt before the provider call.
+
+        Returns True when a new ledger row was written; False if one already exists
+        for this attempt (idempotent resume / retry).
+        """
+        path = self._llm_attempt_path(project, vul_id, run_id, attempt)
+        if path.is_file():
+            # Validate existing row so corruption fails loud instead of being skipped.
+            self._read_model(path, LlmAttemptRecord)
+            return False
+        record = LlmAttemptRecord(attempt=attempt, phase=phase, status="started")
+        self._atomic_write_text(path, record.model_dump_json())
+        return True
+
+    def finish_llm_attempt(
+        self,
+        project: str,
+        vul_id: str,
+        run_id: str,
+        attempt: int,
+        status: LlmAttemptStatus,
+    ) -> None:
+        if status == "started":
+            raise ArtifactError("finish_llm_attempt status must be completed or failed")
+        path = self._llm_attempt_path(project, vul_id, run_id, attempt)
+        record = self._read_model(path, LlmAttemptRecord)
+        updated = record.model_copy(update={"status": status})
+        self._atomic_write_text(path, updated.model_dump_json())
+
+    def list_llm_attempts(self, project: str, vul_id: str, run_id: str) -> list[LlmAttemptRecord]:
+        root = self.run_dir(project, vul_id, run_id)
+        if not root.is_dir():
+            return []
+        records: list[LlmAttemptRecord] = []
+        for path in root.glob("llm_attempt_*.json"):
+            suffix = path.name.removeprefix("llm_attempt_").removesuffix(".json")
+            try:
+                int(suffix)
+            except ValueError:
+                continue
+            records.append(self._read_model(path, LlmAttemptRecord))
+        return sorted(records, key=lambda r: r.attempt)
+
+    def count_llm_attempts(self, project: str, vul_id: str, run_id: str) -> int:
+        return len(self.list_llm_attempts(project, vul_id, run_id))
+
+    def clear_llm_attempts(self, project: str, vul_id: str, run_id: str) -> None:
+        """Remove ledger rows for a deliberate fresh run (resume=False)."""
+        root = self.run_dir(project, vul_id, run_id)
+        if not root.is_dir():
+            return
+        for path in root.glob("llm_attempt_*.json"):
+            suffix = path.name.removeprefix("llm_attempt_").removesuffix(".json")
+            try:
+                int(suffix)
+            except ValueError:
+                continue
+            path.unlink()
+
+    def backfill_llm_attempts(
+        self, project: str, vul_id: str, run_id: str, count: int
+    ) -> None:
+        """Materialize legacy report-only counts into ledger rows 1..count.
+
+        Used when resume finds an attested llm_calls with an empty ledger so later
+        calls can treat the ledger as the single source of truth.
+        """
+        if count < 0:
+            raise ArtifactError(f"invalid llm backfill count: {count}")
+        for attempt in range(1, count + 1):
+            phase: LlmPhase = "generate" if attempt == 1 else "refine"
+            if self.begin_llm_attempt(project, vul_id, run_id, attempt, phase):
+                self.finish_llm_attempt(project, vul_id, run_id, attempt, "completed")
+
 
     def save_cache_key(self, project: str, vul_id: str, run_id: str, key: str) -> Path:
         path = self.run_dir(project, vul_id, run_id) / "cache_key.txt"
@@ -130,3 +228,33 @@ class ArtifactStore:
             return self.load_cache_key(project, vul_id, run_id) == key
         except ArtifactError:
             return False
+
+    def has_candidate(self, project: str, vul_id: str, run_id: str, attempt: int) -> bool:
+        path = self.run_dir(project, vul_id, run_id) / f"candidate_attempt_{attempt}.json"
+        return path.is_file()
+
+    def has_validate(self, project: str, vul_id: str, run_id: str, attempt: int) -> bool:
+        path = self.run_dir(project, vul_id, run_id) / f"validate_attempt_{attempt}.json"
+        return path.is_file()
+
+    def completed_attempts(self, project: str, vul_id: str, run_id: str) -> list[int]:
+        """Sorted attempt numbers with both candidate and validate checkpoints.
+
+        Loads both files so corrupt JSON raises ArtifactError instead of being skipped.
+        """
+        root = self.run_dir(project, vul_id, run_id)
+        if not root.is_dir():
+            return []
+        attempts: list[int] = []
+        for path in root.glob("candidate_attempt_*.json"):
+            suffix = path.name.removeprefix("candidate_attempt_").removesuffix(".json")
+            try:
+                attempt = int(suffix)
+            except ValueError:
+                continue
+            if not self.has_validate(project, vul_id, run_id, attempt):
+                continue
+            self.load_candidate(project, vul_id, run_id, attempt)
+            self.load_validate(project, vul_id, run_id, attempt)
+            attempts.append(attempt)
+        return sorted(attempts)
