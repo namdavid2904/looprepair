@@ -14,17 +14,19 @@ Every table in the final report comes from runs made on December 15, 2026. Their
 ## Requirements
 
 - An x86-64 Linux host is easiest. Apple Silicon works under Docker Desktop with Rosetta, but runs about 1.7× slower.
-- Docker with at least 16 GB of memory, and about 120 GB of disk for the image, the backed-up dataset and builds.
+- Docker with at least 16 GB of memory, and about 120 GB of disk for the image, the backed-up dataset, and builds.
 - Python 3.11 for the `looprepair` package.
 - An `OPENAI_API_KEY` for the `gpt-4o-mini-2024-07-18` runs. All runs together cost well under $1. The model snapshot is scheduled to be retired on January 14, 2027.
 - About 2 hours in total, most of it downloading the image and running KLEE.
+
+These steps reproduce the committed without-both style smoke. Location prediction and trace ranking stay off unless you pass `--location-prediction` or `--trace-ranking` for ablation arms.
 
 ## 1. Install the package
 
 ```bash
 python3.11 -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'
-make lint test           # offline; no Docker or network needed
+make lint test           # offline. No Docker or network needed.
 ```
 
 ## 2. Set up the lab container
@@ -114,6 +116,6 @@ $CMD --resume         # completes: accept
 
 ## Notes
 
-- Validation edits benchmark sources inside the container. `setup_lab.sh` keeps a pristine copy in `/data_bak`. Don't run two cases on the same container at once.
+- Validation edits benchmark sources inside the container. `setup_lab.sh` keeps a pristine copy in `/data_bak`. Do not run two cases on the same container at once.
 - Keep the host awake during runs (for example with `caffeinate -dims` on macOS).
 - `work/` holds scratch builds and is not committed.

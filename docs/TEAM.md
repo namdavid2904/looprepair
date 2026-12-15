@@ -1,94 +1,101 @@
 # Team responsibilities
 
-Four people. One owner per folder. Others may help; the owner merges and explains that part in the writeup.
+Four people share the project. Each folder has one owner who merges that area and explains it in the writeup. Others may help. Location prediction is Nam’s feature end to end, not a shared repair task.
 
-## P0 — Control plane (Nam Pham)
+## P0. Control plane and location prediction (Nam Pham)
 
-**Folders:** `src/looprepair/control/`, `src/looprepair/cli/`, leads `src/looprepair/contracts/`, tests in `tests/control/` and `tests/cli/`
+**Folders:** `src/looprepair/control/`, `src/looprepair/cli/`, leads `src/looprepair/contracts/`, location prediction under `src/looprepair/repair/location_predict.py` and the two-call path in `RepairEngine`, tests in `tests/control/`, `tests/cli/`, and the location-prediction repair tests.
 
 **Owns**
-- Stage order: rebuild → analyze → generate → validate → maybe refine → report
-- CLI (`looprepair repair`, `batch`, `smoke-status`) and adapter registry wiring
-- Settings, `config_fingerprint`, analyze cache key, attempt resume
-- Checkpoints under the run folder, including `location_predict_attempt_N` clear-on-`--no-resume`
-- Feature flags on Settings/CLI (`location_prediction`, `trace_ranking`) so ablation arms do not silently cross-resume
-- Writing `report.json` (identity, timings, LLM attempt rows, plausible, resumed, errors)
-- Binding predict checkpoints into `RepairEngine` for the run (repair still owns the two LLM calls)
+
+- Stage order: rebuild, analyze, generate or refine, validate, then report
+- CLI commands `repair`, `batch`, and `smoke-status`, plus the adapter registry
+- Settings, `config_fingerprint`, analyze cache keys, and attempt resume
+- Run folder checkpoints, including `location_predict_attempt_N` and clearing them on `--no-resume`
+- Feature flags `location_prediction` and `trace_ranking` on Settings and the CLI
+- Writing `report.json` with identity, timings, attempt-level LLM rows, plausible, resumed, and errors
+- Location prediction end to end: consuming `vulnerable_locations` (or offline hunk overrides), LLM #1 sequence prediction, predict checkpoints, and LLM #2 patch generation when the flag is on
 
 **Does not own**
-- Docker / KLEE / PoV execution
-- Prompt text or how the model predicts/patches (repair)
-- Parsing `localization.json` into hunks (lab)
 
-## P1 — Lab (Batuhan)
+- Docker image lifecycle, KLEE execution, or PoV replay inside the container
+- OpenAI transport and dollar ledger mechanics (Gaurang)
+- Base prompt files for ordinary generate without location prediction
+
+## P1. Lab (Batuhan)
 
 **Folders:** `src/looprepair/lab/`, tests in `tests/lab/`
 
 **Owns**
-- Docker image `fino2020/looprepair:v1.0` and container scripts
-- Rebuild, analyze (localization / taint), `vulnerable_locations` emit, guide analysis
-- Lab ranking compatibility wrappers over shared ranking helpers
-- Smoke / setup docs for the container
+
+- The `fino2020/looprepair:v1.0` container workflow and container-side scripts
+- Rebuild, analyze (including emitting localization-derived metadata the control plane consumes), and guide analysis
+- Lab-side ranking wrappers over shared ranking helpers
+- Lab setup and smoke documentation
 
 **Does not own**
-- Stage machine / budgets
-- LLM prompts
 
-## P1 — Validation (Aarya)
+- The orchestrator stage machine or attempt budgets
+- Model prompts or OpenAI calls
+
+## P1. Validation (Aarya)
 
 **Folders:** `src/looprepair/validation/`, tests in `tests/validation/`
 
 **Owns**
-- Apply candidate, ASan rebuild, baseline crash check, PoV replay, source restore
+
+- Applying a candidate, rebuilding with ASan, confirming the baseline still crashes, replaying PoVs, and restoring sources
 - Contamination guards and validation artifacts under the run folder
-- Clear outcomes back to control: accept / compile fail / still crashes / timeout / error
+- Outcomes returned to control: accept, compile fail, still crashes, timeout, or error
 
 **Does not own**
-- Orchestrator policy or Docker analyze
 
-## P2 — Repair / LLM (Gaurang)
+- Orchestrator stop and refine policy
+- Docker analyze or KLEE
 
-**Folders:** `src/looprepair/repair/`, `prompts/`, tests in `tests/repair/`
+## P2. Repair base path (Gaurang)
+
+**Folders:** `src/looprepair/repair/` (except the location-prediction path Nam owns), `prompts/`, tests in `tests/repair/` for the shared engine and provider
 
 **Owns**
-- Approved-function generate/refine, location prediction (LLM #1) and patch generation (LLM #2)
-- Prompt files (record upstream commit when copying)
-- Refine-time trace ranking against `guide_baseline`
-- OpenAI provider and dollar ledger integration
+
+- Caller-approved generate and refine when location prediction is off
+- Prompt files copied from upstream, with the upstream commit recorded
+- Refine-time trace ranking helpers and their use against `guide_baseline`
+- OpenAI provider integration and the campaign dollar ledger
 
 **Does not own**
-- Global attempt budget and when to call guide (control)
-- Running the crash test (validation)
 
-## P3 — Platform / eval (Gaurang with team)
+- When guide runs or how many attempts are allowed (control)
+- Location prediction’s two-call path and predict checkpoints (Nam)
+- PoV execution (validation)
 
-**Folders:** `src/looprepair/platform/`, campaign docs under `docs/`, tests in `tests/platform/`
+## P3. Platform and evaluation (Gaurang with the team)
+
+**Folders:** `src/looprepair/platform/`, campaign-oriented docs, tests in `tests/platform/`
 
 **Owns**
-- Experiment suite: cohorts, import, SQLite campaigns, review packets, RQ metrics
-- Reproduce instructions for report tables (`docs/reproduce.md`)
-- RQ2 review scheduling (two reviewers + tie-break)
+
+- Experiment suite: cohorts, evidence import, SQLite campaigns, review packets, and RQ metric tables
+- Reproduce instructions for report tables in `docs/reproduce.md`
+- Scheduling RQ2 review (two independent reviewers and a tie-break)
 
 **Does not own**
-- Repair algorithm or Docker lab runtime code
+
+- Docker lab runtime or the control-plane FSM
 
 ## Collaboration rules
 
-1. Freeze shared contracts in `contracts/` before feature work; change them only with all four agreeing.
-2. Work on branches named `looprepair/<area>` (e.g. `looprepair/control-plane`, `looprepair/lab`, `looprepair/repair`, `looprepair/platform`).
+1. Freeze shared contracts in `contracts/` before feature work. Change them only when all four agree.
+2. Use branch names like `looprepair/control-plane`, `looprepair/lab`, `looprepair/repair`, or `looprepair/platform`.
 3. Put tests under the matching `tests/<area>/` folder.
-4. Do not commit API keys. Do not vendor VulnLoc+ C sources into this repo.
-5. Default feature flags stay off so without-both smoke stays the safe path; turn location/ranking on explicitly for ablation arms.
+4. Never commit API keys. Never vendor VulnLoc+ C sources into this repository.
+5. Keep feature flags off by default so without-both smoke stays safe. Turn location prediction or ranking on only for the ablation arms that need them.
 
 ## CI and quality bar
 
-- PR CI runs `ruff` + `pytest` only. No Docker, no live LLM, no network beyond PyPI.
-- Contracts in `src/looprepair/contracts/` are frozen: change only with agreement across packages that import them.
-- Prefer fail-loud errors and typed reports over silent skips.
-- Require green `ci` on PRs into `master`.
+Pull request CI runs `ruff` and `pytest` only. It does not start Docker, call a live model, or use the network beyond PyPI. Prefer fail-loud typed errors over silent skips. Require a green `ci` check before merging to `master`.
 
 ## Ownership notes
 
-- DockerLab CLI registration ships with the control-plane CLI; lab owns container behavior; validation owns PoV evidence under the run folder.
-- Ranking helpers live in `repair.ranking` with a lab compatibility wrapper; repair owns refine-time use of ranked guide signals.
-- Location prediction: lab supplies hunks, repair runs the two LLM calls, control checkpoints the predict artifact and fingerprints the flag.
+The CLI registers DockerLab, but Batuhan owns container behavior and Aarya owns PoV evidence under the run folder. Ranking helpers live under repair with a lab compatibility wrapper. Gaurang owns refine-time ranking. Nam owns location prediction, including predict checkpoints and fingerprinting the flag so resume cannot mix configs.

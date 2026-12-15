@@ -1,62 +1,66 @@
 # Control plane
 
-Nam owns this package: the stage machine, CLI, run-scoped checkpoints, and `report.json`. Lab and repair only talk to it through frozen contracts.
+Nam owns the control plane: the stage machine, the CLI, run-scoped checkpoints, location prediction’s durable predict artifacts, and `report.json`. Lab and repair talk to this layer only through the frozen contracts. Location prediction’s model path also lives under repair and is owned by Nam.
 
 ## What it does
 
-For one bug, the orchestrator walks:
+For one vulnerability the orchestrator runs a fixed stage order.
 
 ```text
-rebuild → analyze → (generate | guide→refine) → validate → … → report
+rebuild → analyze → (generate | guide → refine) → validate → … → report
 ```
 
-Each stage is timed. Analyze can be skipped on resume when the analysis cache key still matches. Generate and refine leave attempt checkpoints so a crash mid-run does not throw away finished LLM work. Validation outcomes decide stop vs refine (max attempts from Settings).
+Every stage records wall time. On resume, analyze may be skipped when the analysis cache key still matches the current project, source hash, and config fingerprint. Generate and refine write attempt checkpoints so an interrupt does not throw away a finished model call. When location prediction is enabled, a matching predict checkpoint skips the first model call for that attempt. Validation outcomes decide whether to stop or refine, up to `max_attempts` from Settings.
 
-From the outside it is `looprepair repair` for one case or `looprepair batch` for a JSONL list. Non-zero exit means that run (or a batch row) actually failed.
+Operators call `looprepair repair` for one case or `looprepair batch` for a JSONL list. A non-zero process exit means that run, or that batch row, actually failed.
 
 ## Packages
 
 | Path | Role |
 |---|---|
-| `src/looprepair/contracts/` | Shared types (`Scenario`, `Candidate`, `AnalyzeResult`, `ValidateResult`, `GuideSignals`, `RunReport`). Change only with the team. |
-| `src/looprepair/control/` | Settings, policy, `ArtifactStore`, orchestrator, predict-checkpoint binder. |
-| `src/looprepair/cli/` | Typer entry points and adapter registry (`fake` / `mock` / `openai`, `fake` / `docker` lab). |
+| `src/looprepair/contracts/` | Shared types such as `Scenario`, `Candidate`, `AnalyzeResult`, `ValidateResult`, `GuideSignals`, and `RunReport`. Change only with team agreement. |
+| `src/looprepair/control/` | Settings, stop and refine policy, `ArtifactStore`, orchestrator, and the predict-checkpoint binder. |
+| `src/looprepair/cli/` | Typer commands and the adapter registry for repair backends (`fake`, `mock`, `openai`) and labs (`fake`, `docker`). |
 
 ## Checkpoints under `runs/<project>/<vul_id>/<run_id>/`
 
-| File | Written when |
+| File | When it is written |
 |---|---|
-| `analyze.json`, `cache_key.txt` | After analyze (or reused on cache hit) |
-| `llm_attempt_N.json` | Around each generate/refine attempt (one row per attempt) |
-| `location_predict_attempt_N.json` | After a successful location-prediction LLM call (skipped on matching resume) |
-| `candidate_attempt_N.json` | After generate/refine returns a candidate |
+| `analyze.json`, `cache_key.txt` | After analyze, or reused when the cache key matches on resume |
+| `llm_attempt_N.json` | Around each generate or refine attempt (one ledger row per attempt) |
+| `location_predict_attempt_N.json` | After a successful location-prediction model call. Matching resume skips that call. |
+| `candidate_attempt_N.json` | After generate or refine returns a candidate |
 | `validate_attempt_N.json` | After validate |
-| `report.json` | End of run (identity, timings, `llm_calls`, `final_outcome`, errors) |
+| `report.json` | At the end of the run, with identity, timings, `llm_calls`, `final_outcome`, and errors |
 
-`--no-resume` clears LLM ledger rows and location-predict files for that run id so a fresh run cannot reuse a stale sequence.
+`--no-resume` clears both the LLM ledger rows and the location-predict files for that run id. A fresh run on the same id therefore cannot reuse a stale predicted sequence.
 
 ## Config fingerprint
 
-`Settings.config_fingerprint()` hashes experiment-affecting fields (including `location_prediction` and `trace_ranking`). It is stored on the report and folded into the analyze cache key. Resume with a different fingerprint fails loud (`use a new run_id`). Ops-only fields (`runs_dir`, `resume_by_default`) are excluded so path and resume toggles do not bust the cache.
+`Settings.config_fingerprint()` hashes the experiment-affecting settings fields, including `location_prediction` and `trace_ranking`. The fingerprint is stored on the report and included in the analyze cache key. Resuming with a different fingerprint fails loudly and asks for a new `run_id`. Ops-only fields such as `runs_dir` and `resume_by_default` are left out of the hash so changing the runs path or the resume toggle does not bust analysis cache by itself.
 
 ## Feature flags
 
-CLI: `--location-prediction` / `--trace-ranking` (default off).
+The CLI exposes `--location-prediction` and `--trace-ranking`. Both default to off.
 
-- **Location prediction** — repair runs LLM #1 (predict hunk sequence) then LLM #2 (patch). Needs `vulnerable_locations` from analyze (lab) or offline `RepairInput.vulnerable_hunks`. Control only owns the predict checkpoint and fingerprinting the flag.
-- **Trace ranking** — repair ranks at refine using `guide_baseline`; control still decides when to call `analyze_for_guide`.
+**Location prediction.** Nam’s path inside repair runs two model calls for the attempt. The first predicts a patch-hunk sequence. The second generates or refines the patched function using that sequence. Hunks come from `AnalyzeResult.metadata["vulnerable_locations"]` after lab analyze, or from an offline `RepairInput.vulnerable_hunks` list in tests. The control plane stores the predict result under `location_predict_attempt_N.json` and includes the flag in the fingerprint.
 
-Dollar accounting uses distinct provider `operation_id`s (`…-locpred`, `…-patch`). `report.llm_calls` still counts orchestrator attempt rows, not raw provider calls.
+**Trace ranking.** At refine, repair ranks the previous candidate against `guide_baseline` before paying for another model call. The control plane still decides when to call `analyze_for_guide`.
 
-## Resume in one line
+Dollar accounting uses distinct provider operation ids ending in `-locpred` and `-patch`. The report field `llm_calls` still counts orchestrator attempt rows, not every raw provider completion.
 
-Fingerprint must match → maybe skip analyze → if a candidate exists without validate, re-validate only → else continue attempts; a saved predict checkpoint skips re-paying LLM #1 for that attempt.
+## Resume behavior
 
-## Related docs
+1. The saved report fingerprint must match the current Settings fingerprint.
+2. Analyze may be skipped when the cache key matches.
+3. If a candidate exists for an attempt without a validate file, that candidate is re-validated only. No new model call.
+4. Otherwise the attempt loop continues. A matching predict checkpoint skips the first model call for that attempt and goes straight to generate or refine.
 
-- [TEAM.md](TEAM.md) — ownership
-- [STRUCTURE.md](STRUCTURE.md) — layout
-- [reproduce.md](reproduce.md) — how to regenerate report tables
-- [LAB_ADAPTER.md](LAB_ADAPTER.md) — DockerLab
-- [REPAIR_ENGINE.md](REPAIR_ENGINE.md) — generate / refine / OpenAI
-- [EXPERIMENTS.md](EXPERIMENTS.md) — offline evaluation suite
+## Related documents
+
+- [TEAM.md](TEAM.md) for ownership
+- [STRUCTURE.md](STRUCTURE.md) for layout
+- [reproduce.md](reproduce.md) for regenerating report tables
+- [LAB_ADAPTER.md](LAB_ADAPTER.md) for DockerLab
+- [REPAIR_ENGINE.md](REPAIR_ENGINE.md) for generate, refine, location prediction, and OpenAI
+- [EXPERIMENTS.md](EXPERIMENTS.md) for the offline evaluation suite
