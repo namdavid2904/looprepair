@@ -10,7 +10,8 @@ import typer
 from pydantic import ValidationError
 
 from looprepair.cli.adapters import resolve_lab, resolve_repair
-from looprepair.contracts.models import Scenario
+from looprepair.cli.batch import assign_row_isolation, load_batch_rows
+from looprepair.contracts.models import RunReport, Scenario
 from looprepair.control.artifacts import ArtifactStore, compute_source_hash
 from looprepair.control.config import Settings
 from looprepair.control.errors import ConfigError
@@ -38,6 +39,72 @@ def _resolve_source_hash(
     return None
 
 
+def _build_settings(
+    *,
+    runs_dir: Path | None,
+    model_name: str | None,
+    experiment_id: str | None,
+    max_attempts: int | None,
+) -> Settings:
+    settings_kwargs: dict = {}
+    if runs_dir is not None:
+        settings_kwargs["runs_dir"] = runs_dir
+    if model_name is not None:
+        settings_kwargs["model_name"] = model_name
+    if experiment_id is not None:
+        settings_kwargs["experiment_id"] = experiment_id
+    if max_attempts is not None:
+        settings_kwargs["max_attempts"] = max_attempts
+    return Settings(**settings_kwargs)
+
+
+def _echo_report(report: RunReport) -> None:
+    typer.echo(
+        f"run_id={report.run_id} final_outcome={report.final_outcome} "
+        f"plausible={report.plausible} llm_calls={report.llm_calls}"
+    )
+
+
+def _run_scenario(
+    lab_adapter: object,
+    repair_adapter: object,
+    settings: Settings,
+    *,
+    project: str,
+    vul_id: str,
+    bug_json: Path,
+    work_dir: Path,
+    run_id: str,
+    resume: bool | None,
+    source_hash: str | None,
+    source_paths: list[Path],
+) -> RunReport:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        scenario = Scenario(
+            project=project,
+            vul_id=vul_id,
+            run_id=run_id,
+            bug_json=bug_json,
+            work_dir=work_dir,
+        )
+    except ValidationError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+
+    orch = Orchestrator(
+        lab_adapter,
+        repair_adapter,
+        ArtifactStore(settings.runs_dir),
+        settings,
+    )
+    return orch.run(
+        scenario,
+        source_hash=_resolve_source_hash(source_hash, source_paths),
+        resume=resume,
+    )
+
+
 @app.command("repair")
 def repair_cmd(
     project: str = typer.Option(..., "--project"),
@@ -63,46 +130,104 @@ def repair_cmd(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
 
-    settings_kwargs: dict = {}
-    if runs_dir is not None:
-        settings_kwargs["runs_dir"] = runs_dir
-    if model_name is not None:
-        settings_kwargs["model_name"] = model_name
-    if experiment_id is not None:
-        settings_kwargs["experiment_id"] = experiment_id
-    if max_attempts is not None:
-        settings_kwargs["max_attempts"] = max_attempts
-    settings = Settings(**settings_kwargs)
+    settings = _build_settings(
+        runs_dir=runs_dir,
+        model_name=model_name,
+        experiment_id=experiment_id,
+        max_attempts=max_attempts,
+    )
 
-    rid = run_id or _mint_run_id()
-    work_dir.mkdir(parents=True, exist_ok=True)
+    report = _run_scenario(
+        lab_adapter,
+        repair_adapter,
+        settings,
+        project=project,
+        vul_id=vul_id,
+        bug_json=bug_json,
+        work_dir=work_dir,
+        run_id=run_id or _mint_run_id(),
+        resume=resume,
+        source_hash=source_hash,
+        source_paths=source_path,
+    )
+    _echo_report(report)
+
+
+@app.command("batch")
+def batch_cmd(
+    input_path: Path = typer.Option(..., "--input", exists=True, dir_okay=False),
+    batch_root: Path = typer.Option(..., "--batch-root"),
+    runs_dir: Path | None = typer.Option(None, "--runs-dir"),
+    resume: bool | None = typer.Option(None, "--resume/--no-resume"),
+    source_hash: str | None = typer.Option(None, "--source-hash"),
+    source_path: list[Path] = typer.Option([], "--source-path"),
+    lab: str = typer.Option("fake", "--lab"),
+    repair_name: str = typer.Option("fake", "--repair"),
+    model_name: str | None = typer.Option(None, "--model-name"),
+    experiment_id: str | None = typer.Option(None, "--experiment-id"),
+    max_attempts: int | None = typer.Option(None, "--max-attempts"),
+) -> None:
+    """Run scenarios from a JSONL batch file sequentially."""
     try:
-        scenario = Scenario(
-            project=project,
-            vul_id=vul_id,
-            run_id=rid,
-            bug_json=bug_json,
-            work_dir=work_dir,
-        )
-    except ValidationError as exc:
+        lab_adapter = resolve_lab(lab)
+        repair_adapter = resolve_repair(repair_name)
+    except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
 
-    orch = Orchestrator(
-        lab_adapter,
-        repair_adapter,
-        ArtifactStore(settings.runs_dir),
-        settings,
+    try:
+        rows = load_batch_rows(input_path)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+
+    settings = _build_settings(
+        runs_dir=runs_dir,
+        model_name=model_name,
+        experiment_id=experiment_id,
+        max_attempts=max_attempts,
     )
-    report = orch.run(
-        scenario,
-        source_hash=_resolve_source_hash(source_hash, source_path),
-        resume=resume,
-    )
-    typer.echo(
-        f"run_id={report.run_id} final_outcome={report.final_outcome} "
-        f"plausible={report.plausible} llm_calls={report.llm_calls}"
-    )
+
+    batch_root.mkdir(parents=True, exist_ok=True)
+    seen_run_ids: set[str] = set()
+    seen_work_dirs: set[Path] = set()
+
+    for index, row in enumerate(rows):
+        isolated = assign_row_isolation(row, batch_root, index)
+        assert isolated.run_id is not None and isolated.work_dir is not None
+        work_key = isolated.work_dir.resolve()
+        if isolated.run_id in seen_run_ids:
+            typer.echo(
+                f"duplicate run_id in batch: {isolated.run_id}",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        if work_key in seen_work_dirs:
+            typer.echo(
+                f"duplicate work_dir in batch: {isolated.work_dir}",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        seen_run_ids.add(isolated.run_id)
+        seen_work_dirs.add(work_key)
+
+        row_hash = isolated.source_hash if isolated.source_hash else source_hash
+        row_paths = isolated.source_paths if isolated.source_paths else source_path
+
+        report = _run_scenario(
+            lab_adapter,
+            repair_adapter,
+            settings,
+            project=isolated.project,
+            vul_id=isolated.vul_id,
+            bug_json=isolated.bug_json,
+            work_dir=isolated.work_dir,
+            run_id=isolated.run_id,
+            resume=resume,
+            source_hash=row_hash,
+            source_paths=row_paths,
+        )
+        _echo_report(report)
 
 
 @app.command("smoke-status")

@@ -103,3 +103,39 @@ def test_repair_invalid_run_id_exits_two(tmp_path: Path) -> None:
     err = (result.stderr or "") + result.output
     assert result.exit_code == 2, err
     assert bad_run_id in err or "path segment" in err.lower()
+
+
+def test_batch_two_rows_isolated(tmp_path: Path) -> None:
+    bug = tmp_path / "bug.json"
+    bug.write_text("{}", encoding="utf-8")
+    batch = tmp_path / "batch.jsonl"
+    batch.write_text(
+        "\n".join(
+            [
+                f'{{"project":"libtiff","vul_id":"CVE-A","bug_json":"{bug.as_posix()}"}}',
+                f'{{"project":"libtiff","vul_id":"CVE-B","bug_json":"{bug.as_posix()}"}}',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    result = runner.invoke(
+        app,
+        [
+            "batch",
+            "--input",
+            str(batch),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--batch-root",
+            str(tmp_path / "works"),
+            "--no-resume",
+            "--source-hash",
+            "src1",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    runs = tmp_path / "runs" / "libtiff"
+    run_dirs = sorted(p.name for p in runs.iterdir() if p.is_dir())
+    assert len(run_dirs) == 2
+    assert run_dirs[0] != run_dirs[1]
