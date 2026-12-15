@@ -8,8 +8,10 @@ creates (name: LoopRepair).
 from __future__ import annotations
 
 import shlex
+import signal
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -71,34 +73,78 @@ class DockerRunner:
         timeout_seconds: int | None = None,
         stdin: str | None = None,
     ) -> CommandResult:
+        marker = f"looprepair-exec-{uuid.uuid4().hex}"
+        marked_env = dict(env or {})
+        marked_env["LOOPREPAIR_EXEC_MARKER"] = marker
+        wrapped = f"export LOOPREPAIR_EXEC_MARKER={shlex.quote(marker)}; {command}"
         argv = self.build_argv(
-            command,
+            wrapped,
             cwd=cwd,
-            env=env,
+            env=marked_env,
             timeout_seconds=timeout_seconds,
             interactive=stdin is not None,
         )
         start = time.monotonic()
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 argv,
-                input=stdin,
-                capture_output=True,
+                stdin=subprocess.PIPE if stdin is not None else None,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 errors="ignore",
+                start_new_session=True,
+            )
+        except OSError as exc:
+            return CommandResult(None, "", str(exc), time.monotonic() - start, False)
+
+        try:
+            stdout, stderr = proc.communicate(
+                input=stdin,
                 timeout=(timeout_seconds + 30) if timeout_seconds else None,
             )
-        except subprocess.TimeoutExpired as exc:
+        except subprocess.TimeoutExpired:
+            self._stop_exec(proc, marker)
+            stdout, stderr = proc.communicate()
             return CommandResult(
-                None, _text(exc.stdout), _text(exc.stderr), time.monotonic() - start, True
+                None, stdout or "", stderr or "", time.monotonic() - start, True
             )
+        except KeyboardInterrupt:
+            self._stop_exec(proc, marker)
+            raise
+
         return CommandResult(
             returncode=proc.returncode,
-            stdout=proc.stdout,
-            stderr=proc.stderr,
+            stdout=stdout or "",
+            stderr=stderr or "",
             duration=time.monotonic() - start,
             timed_out=bool(timeout_seconds) and proc.returncode in TIMEOUT_EXIT_CODES,
         )
+
+    def _stop_exec(self, proc: subprocess.Popen[str], marker: str) -> None:
+        """Kill the host docker client and any in-container work for this call."""
+        try:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGKILL)
+        except OSError:
+            pass
+        # docker exec does not forward Ctrl+C into the container; stop orphans.
+        cleanup = [
+            self.docker,
+            "exec",
+            self.container,
+            "bash",
+            "-c",
+            f"pkill -9 -f {shlex.quote(marker)} || true",
+        ]
+        try:
+            subprocess.run(cleanup, capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        try:
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
     def read_file(self, path: str) -> str:
         result = self.run(f"cat {shlex.quote(path)}")
@@ -125,6 +171,17 @@ class LocalRunner(DockerRunner):
         exports = "".join(f"export {k}={shlex.quote(v)}; " for k, v in (env or {}).items())
         prefix = f"cd {shlex.quote(cwd)} && " if cwd else ""
         return ["bash", "-c", exports + prefix + _with_timeout(command, timeout_seconds)]
+
+    def _stop_exec(self, proc: subprocess.Popen[str], marker: str) -> None:
+        try:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 def _with_timeout(command: str, timeout_seconds: int | None) -> str:
