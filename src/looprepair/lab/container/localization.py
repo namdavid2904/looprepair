@@ -18,7 +18,9 @@ def parse_vulnerable_locations(data: object) -> list[dict]:
         location = item.get("location")
         if not isinstance(location, str) or ":" not in location:
             continue
-        file_part, _, line_part = location.rpartition(":")
+        # CrashRepair writes "file:line:column"; upstream LLMRepair.py uses split(":")[1].
+        file_part, _, rest = location.partition(":")
+        line_part = rest.split(":", 1)[0]
         if not file_part or not line_part.isdigit():
             continue
         line = int(line_part)
