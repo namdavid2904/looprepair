@@ -46,3 +46,11 @@ def test_parse_skips_bad_entries_keeps_good():
 def test_parse_rejects_non_list():
     with pytest.raises(ValueError, match="localization must be a JSON list"):
         parse_vulnerable_locations({"location": "/a.c:1"})
+
+
+def test_parse_localization_file_line_column():
+    # CrashRepair writes file:line:column; the column must not be read as the line.
+    raw = [{"location": "/data/vulnloc/libtiff/CVE-2016-3186/src/tools/gif2tiff.c:357:13"}]
+    assert parse_vulnerable_locations(raw) == [
+        {"file": "/data/vulnloc/libtiff/CVE-2016-3186/src/tools/gif2tiff.c", "line": 357}
+    ]
