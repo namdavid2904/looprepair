@@ -1,0 +1,16 @@
+d1cd178af73801d0706814b9a1fe755391bf634d
+diff --git a/src/looprepair/lab/container/localization.py b/src/looprepair/lab/container/localization.py
+index 3fa9217..07a1c5c 100644
+--- a/src/looprepair/lab/container/localization.py
++++ b/src/looprepair/lab/container/localization.py
+@@ -18,7 +18,9 @@ def parse_vulnerable_locations(data: object) -> list[dict]:
+         location = item.get("location")
+         if not isinstance(location, str) or ":" not in location:
+             continue
+-        file_part, _, line_part = location.rpartition(":")
++        # CrashRepair writes "file:line:column"; upstream LLMRepair.py uses split(":")[1].
++        file_part, _, rest = location.partition(":")
++        line_part = rest.split(":", 1)[0]
+         if not file_part or not line_part.isdigit():
+             continue
+         line = int(line_part)

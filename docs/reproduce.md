@@ -8,6 +8,7 @@ Every table in the final report comes from runs made on December 15, 2026. Their
 | Developer-fix control run | 3.2, 4.3 | `runs-docker/` | Step 5 |
 | RQ1 smoke results | 3.2 | `runs-exp1/`, `logs/` | Step 6 |
 | RQ2 patch review | 3.2 | `runs-exp1/*/candidate_attempt_*.json` | Step 7 |
+| RQ3 preliminary ablation | RQ3 | `experiments/final-report-runs/rq3/` | Step 9 (rerun) |
 | RQ4 runs and recovery trial | 4.3 | `runs-exp1/`, `runs-rq4/` | Steps 6 and 8 |
 | CVE-2016-5314 memory kill | 3.2 | `analysis-logs/` | Step 4 |
 
@@ -113,6 +114,75 @@ $CMD --resume         # immediately: fails while the orphaned in-container build
 docker exec LoopRepair bash -c 'ps -eo pid,etime,cmd | grep -E "configure|make|cc1" | grep -v grep'   # wait until empty
 $CMD --resume         # completes: accept
 ```
+
+## 9. RQ3 ablation (preliminary two-case execution)
+
+The committed evidence is under `experiments/final-report-runs/rq3/`. It contains eight runs: two VulnLoc+ `libtiff` cases (`CVE-2016-3186` and `CVE-2017-7595`) across four ablation arms. This is a preliminary two-case subset, not the planned 15-case evaluation.
+
+Use the Docker and package setup from Steps 1–2. Start the container and regenerate the input files:
+
+```bash
+docker start LoopRepair
+python3 scripts/repro/make_inputs.py
+export OPENAI_API_KEY=...
+```
+
+The four arms are:
+
+| Arm | Location prediction | Trace ranking |
+|---|---|---|
+| Full | enabled | enabled |
+| Without Location | disabled | enabled |
+| Without Ranking | enabled | disabled |
+| Without Both | disabled | disabled |
+
+All eight committed runs used `gpt-4o-mini-2024-07-18` and recorded `accept`, `plausible=true`, one attempt, and one LLM call. Location prediction ran in the enabled arms. No run reached the refine stage, so trace ranking was not exercised. The patches were not independently reviewed for semantic correctness.
+
+LLM output is nondeterministic. The original base revision and local localization parsing fix are recorded in `experiments/final-report-runs/rq3/rq3_provenance.txt`.
+
+Run the eight case-arm combinations sequentially. The output directory is separate from the committed evidence:
+
+```bash
+set -euo pipefail
+
+MODEL=gpt-4o-mini-2024-07-18
+OUT=experiments/out/rq3-rerun
+RUNS="$OUT/runs"
+LEDGER="$OUT/budget.sqlite"
+mkdir -p "$RUNS" work
+
+for CVE in CVE-2016-3186 CVE-2017-7595; do
+  for ARM in full without-location without-ranking without-both; do
+    case "$ARM" in
+      full)
+        FEATURES=(--location-prediction --trace-ranking)
+        ;;
+      without-location)
+        FEATURES=(--no-location-prediction --trace-ranking)
+        ;;
+      without-ranking)
+        FEATURES=(--location-prediction --no-trace-ranking)
+        ;;
+      without-both)
+        FEATURES=(--no-location-prediction --no-trace-ranking)
+        ;;
+    esac
+
+    ID="rq3-$ARM-$CVE"
+    time looprepair repair --lab docker --repair openai \
+      --model-name "$MODEL" --experiment-id rq3 \
+      --ledger "$LEDGER" \
+      --project libtiff --vul-id "$CVE" \
+      --bug-json "/data/vulnloc/libtiff/$CVE/bug.json" \
+      --repair-input "inputs/openai-libtiff-$CVE.json" \
+      --work-dir "work/$ID" --runs-dir "$RUNS" \
+      --run-id "$ID" --no-resume --max-attempts 2 \
+      "${FEATURES[@]}"
+  done
+done
+```
+Do not run two cases simultaneously: validation edits benchmark sources inside the shared container. Keep the Docker container running throughout the experiment. Never commit the API key or the local rerun ledger.
+
 
 ## Notes
 
