@@ -42,10 +42,13 @@ looprepair smoke-status
 
 Committed artifacts from the December 15, 2026 runs live under `experiments/final-report-runs/`. Commands that regenerate each report table are in [docs/reproduce.md](docs/reproduce.md).
 
+The preliminary RQ3 ablation report and its eight run-level evidence bundles are documented in [docs/RQ3_ABLATION_REPORT.md](docs/RQ3_ABLATION_REPORT.md) and archived under `experiments/final-report-runs/rq3/`.
+
 ## Documentation
 
 | Topic | Document |
 |---|---|
+| RQ3 ablation report | [docs/RQ3_ABLATION_REPORT.md](docs/RQ3_ABLATION_REPORT.md) |
 | Architecture diagram | [docs/diagrams/architecture.md](docs/diagrams/architecture.md) |
 | Workflow diagrams | [docs/diagrams/workflow.md](docs/diagrams/workflow.md) |
 | Control plane, CLI, resume, fingerprints | [docs/CONTROL.md](docs/CONTROL.md) |

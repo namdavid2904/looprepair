@@ -118,6 +118,23 @@ The suite never loads `.env` or dispatches API requests. For the separate provid
 
 `Budget` provides a SQLite ledger for one funded campaign and a $2.00 maximum estimate. It uses decimal pricing, charges upper bounds before each request, and reserves independently for each retry. One unsettled request blocks new reservations across processes using the same ledger. A confirmed failed request without measured usage retains its full reservation. The model must match the configured snapshot and retries are capped per stable operation ID. A transport integration must supply the verified price window, accurate input-token bound, request timeout, output cap, and terminal usage, with client-side automatic retries disabled. Keep one shared ledger across the funded phase. These estimates depend on transport enforcement and pricing, and provider charges can differ.
 
+## RQ3 preliminary execution (December 15, 2026)
+
+The planned RQ3 evaluation uses 15 cases across four ablation arms. The committed live execution is a preliminary subset of two VulnLoc+ `libtiff` cases (`CVE-2016-3186` and `CVE-2017-7595`), with one run per case in each arm: eight runs total. It must not be presented as the completed 15-case evaluation.
+
+| Arm | Location prediction | Trace ranking |
+| --- | --- | --- |
+| Full | enabled | enabled |
+| Without Location | disabled | enabled |
+| Without Ranking | enabled | disabled |
+| Without Both | disabled | disabled |
+
+All eight runs used `gpt-4o-mini-2024-07-18`. Each report records `final_outcome=accept`, `plausible=true`, `attempts=1`, and `llm_calls=1`. No plausibility difference was observed across the four arms on these two cases. This small descriptive result does not establish equivalence or general effectiveness.
+
+Location prediction was exercised in the location-enabled arms; those run directories contain `location_predict_attempt_1.json`. Trace ranking was not exercised because no run reached the refine stage where ranking is applied. Therefore, these runs do not measure the effect of trace ranking. The `plausible` result is PoV-based and the patches were not independently reviewed for semantic correctness.
+
+Committed evidence is under `experiments/final-report-runs/rq3/`. The eight summaries are in `logs/`; per-run JSON, patch, and validation evidence is under `runs/libtiff/<CVE>/<run-id>/`. `rq3_provenance.txt` records the base revision (`d1cd178af73801d0706814b9a1fe755391bf634d`) and the local `file:line:column` parsing fix in `src/looprepair/lab/container/localization.py`. See [the RQ3 report](RQ3_ABLATION_REPORT.md) and [the reproduction instructions](reproduce.md).
+
 ## Dependencies and Phase 2 handoff
 
 The control orchestrator and CLI, validation engine, DockerLab, ranking helpers, and location prediction are merged. The CLI selects DockerLab with `--lab docker` and turns location prediction or ranking on with the matching flags. Matched experiment conditions for full live campaigns remain pending where noted below.
@@ -131,7 +148,7 @@ The control orchestrator and CLI, validation engine, DockerLab, ranking helpers,
 | 4 | Nam for location-prediction flags, Gaurang and Batuhan for ranking controls | Explicit effective flags and verified fallback semantics for all four variants. The upstream publication does not specify enough to reproduce the disabled-arm fallback reliably. | Check effective flag attestations across all arms, including rejection of a mismatch. |
 | 5 | Nam with lab and repair owners, upstream runner provenance | Comparable conditions for the upstream controller, an adaptation revision if required, and real checkpoint and interruption measurements. Upstream documents an x86-oriented environment and model values in source. | Import matched steady and recovery evidence and verify compatibility, coverage, and timing denominators before drawing conclusions. |
 
-Repository ownership follows `docs/TEAM.md` and `docs/STRUCTURE.md`. The proposal names individual contributors and the repository assigns control, lab, repair, and platform folders by role. This feature lives in `looprepair.platform` with matching tests. Existing teammate packages and contracts required no edits for Phase 1. No genuine experiment, reviewer verdict, or paid request was produced during Phase 1 beyond the connectivity and smoke evidence documented elsewhere.
+Repository ownership follows `docs/TEAM.md` and `docs/STRUCTURE.md`. The proposal names individual contributors and the repository assigns control, lab, repair, and platform folders by role. This feature lives in `looprepair.platform` with matching tests. Existing teammate packages and contracts required no edits for Phase 1. The preliminary two-case RQ3 execution is documented above. It does not complete the planned 15-case evaluation, provide independent correctness verdicts, or establish the full matched-campaign evidence described in the handoff table.
 
 ## Requirements map
 
